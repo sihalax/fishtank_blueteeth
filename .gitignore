@@ -1,0 +1,17 @@
+reference/
+build/
+Objects/
+Listings/
+*.uvguix.*
+DebugConfig/
+*.bak
+*.dep
+*.crf
+*.o
+*.axf
+*.hex
+*.lst
+*.map
+*.htm
+*.lnp
+!*.sct

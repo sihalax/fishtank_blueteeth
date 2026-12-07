@@ -1,0 +1,108 @@
+#ifndef STATE_MACHINE_H
+#define STATE_MACHINE_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#include "core/app_err.h"
+#include "core/sensor_events.h"
+
+/*
+ * 鱼缸核心控制有限状态机（参考 GustavoPellanda/IOT_Fish_Tank 重写为平台无关纯 C）。
+ * 通过 state_machine_port_t 注入执行器输出和毫秒时钟，支持主机单元测试与目标板共用。
+ */
+
+typedef enum {
+    SYSTEM_STATE_IDLE,
+    SYSTEM_STATE_FILLING,
+    SYSTEM_STATE_DRAINING,
+    SYSTEM_STATE_HEATING,
+    SYSTEM_STATE_MANUAL,
+    SYSTEM_STATE_ERROR
+} system_state_t;
+
+typedef enum {
+    MANUAL_PUMP_OFF,
+    MANUAL_PUMP_FILL,
+    MANUAL_PUMP_DRAIN
+} manual_pump_state_t;
+
+typedef enum {
+    CONTROL_COMMAND_SET_MANUAL_MODE,
+    CONTROL_COMMAND_SET_PUMP_STATE,
+    CONTROL_COMMAND_ACK_FAULT
+} control_command_type_t;
+
+typedef struct {
+    control_command_type_t type; /* 请求类型：切换手动模式 / 控制水泵 / 故障确认 */
+    manual_pump_state_t pump;    /* 仅当设置手动水泵时有效 */
+    bool enabled;                /* 目标开关状态 */
+} control_command_t;
+
+typedef enum {
+    PUMP_FILL,
+    PUMP_DRAIN
+} pump_id_t;
+
+typedef struct {
+    app_err_t (*set_pump)(pump_id_t pump, bool enabled); /* 控制进水或排水泵 */
+    app_err_t (*set_heater)(bool enabled);               /* 控制加热器 */
+    uint32_t  (*now_ms)(void);                           /* 单调毫秒时钟，允许 32 位回绕 */
+} state_machine_port_t;
+
+typedef struct {
+    const state_machine_port_t *port; /* 外部注入的硬件与时钟接口 */
+    system_state_t state;             /* 当前运行状态 */
+    float temperature_c;              /* 最近一次有效水温（°C） */
+    float level_cm;                   /* 最近一次有效液位距离（cm） */
+    int luminosity_raw;               /* 最近一次有效光照 ADC 值 */
+    bool temperature_received;        /* 是否至少收到过一次水温事件 */
+    bool level_received;              /* 是否至少收到过一次液位事件 */
+    bool luminosity_received;         /* 是否至少收到过一次光照事件 */
+    bool temperature_valid;           /* 最近一次水温事件是否有效 */
+    bool level_valid;                 /* 最近一次液位事件是否有效 */
+    bool luminosity_valid;            /* 最近一次光照事件是否有效 */
+    bool actuator_fault;              /* 执行器故障标志，待成功关断后清除 */
+    uint32_t operation_started_ms;    /* 当前受监督操作的起始时间戳（ms） */
+    bool operation_timed_out;         /* 操作超时锁存标志，需初始化或人工确认清除 */
+    manual_pump_state_t manual_pump;  /* MANUAL 模式下当前请求的水泵 */
+    bool fill_enabled;                /* 最近一次成功下发的进水泵状态 */
+    bool drain_enabled;               /* 最近一次成功下发的排水泵状态 */
+    bool heater_enabled;              /* 最近一次成功下发的加热器状态 */
+} state_machine_t;
+
+/* 初始化状态机上下文并关闭全部执行器输出 */
+app_err_t state_machine_init(
+    state_machine_t *machine,
+    const state_machine_port_t *port
+);
+
+/* 处理单个传感器事件并驱动状态转换与输出更新 */
+app_err_t state_machine_process_sensor_event(
+    state_machine_t *machine,
+    const sensor_event_t *event
+);
+
+/* 校验并执行控制命令（模式切换、手动水泵、故障确认） */
+app_err_t state_machine_process_command(
+    state_machine_t *machine,
+    const control_command_t *command
+);
+
+/* 当存在执行器关断失败时，重试关闭全部输出 */
+app_err_t state_machine_retry_shutdown(
+    state_machine_t *machine
+);
+
+/* 检查当前正在执行的操作是否超时（采用无符号差值，32 位毫秒回绕安全） */
+app_err_t state_machine_check_operation_timeout(
+    state_machine_t *machine,
+    uint32_t now_ms
+);
+
+/* 获取状态枚举对应的可读文本 */
+const char *state_machine_state_to_string(
+    system_state_t state
+);
+
+#endif /* STATE_MACHINE_H */
