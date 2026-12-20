@@ -1,8 +1,238 @@
+#include <stdio.h>
+#include <string.h>
+
 #include "cli_task.h"
 
+#include "control_task.h"
+#include "motor_can_if.h"
+#include "param_store.h"
+
 /*
- * [成员 C 负责] 串口命令行默认桩实现，待阶段 3 补全 USART1 行解析与控制命令投递。
+ * [成员 C 负责] USART1 串口命令行任务。
+ * 第 1 步：创建 CLI 任务骨架（空循环 + 心跳）。
+ * 第 4 步：从串口行队列取完整一行 → 解析 → 投 xCommandQueue。
+ * 串口字节接收（中断/DMA）由 BSP 层负责，合流后通过回调注册把 cli_uart_line_cb 挂给 BSP。
  */
+
+/*
+ * 串口行接收回调：注册给 BSP 层，攒满一行后调用，将整行安全投递进 xUartLineQueue。
+ * 自动区分中断/任务上下文，在 USART1 中断或 DMA+IDLE 中断里调用均安全。
+ */
+static void cli_uart_line_cb(const char *line)
+{
+    char buf[UART_LINE_MAX];
+    if (xUartLineQueue == NULL || line == NULL) {
+        return;
+    }
+
+    /* 先拷贝进定长缓冲区并强制补 '\0'，避免 xQueueSend 固定拷贝 UART_LINE_MAX 字节时越界读 */
+    strncpy(buf, line, UART_LINE_MAX - 1U);
+    buf[UART_LINE_MAX - 1U] = '\0';
+
+    if (xPortIsInsideInterrupt() == pdTRUE) {
+        BaseType_t woken = pdFALSE;
+        (void)xQueueSendFromISR(xUartLineQueue, buf, &woken);
+        portYIELD_FROM_ISR(woken);
+    } else {
+        (void)xQueueSend(xUartLineQueue, buf, 0);
+    }
+}
+
+/* 投递命令到 xCommandQueue，队列满打印丢弃 */
+static void post_command(const control_command_t *cmd)
+{
+    if (xQueueSend(xCommandQueue, cmd, 0) != pdPASS) {
+        printf("[CLI] command queue full, dropped\r\n");
+    }
+}
+
+static void cli_cmd_status(void)
+{
+    status_snapshot_t s;
+    if (control_task_get_snapshot(&s) != APP_OK) {
+        printf("[CLI] status unavailable\r\n");
+        return;
+    }
+    printf("[STATUS] state=%s T=%.1fC L=%.1fcm TDS=%.0fppm leak=%d low=%d "
+           "fill=%d drain=%d heat=%d dry=%d offline=%d feed=%u\r\n",
+           state_machine_state_to_string(s.state),
+           s.temperature_c, s.level_cm, s.tds_ppm,
+           (int)s.leak, (int)s.float_low,
+           (int)s.fill_enabled, (int)s.drain_enabled, (int)s.heater_enabled,
+           (int)s.pump_dry_run, (int)s.module_offline,
+           (unsigned int)s.feeding_volume_tenth_ml);
+}
+
+static void cli_cmd_mode(const char *arg)
+{
+    control_command_t cmd;
+    memset(&cmd, 0, sizeof(cmd));
+
+    if (strcmp(arg, "manual") == 0) {
+        cmd.type = CONTROL_COMMAND_SET_MANUAL_MODE;
+        cmd.enabled = true;
+        post_command(&cmd);
+    } else if (strcmp(arg, "maint") == 0) {
+        cmd.type = CONTROL_COMMAND_SET_MAINTENANCE_MODE;
+        cmd.enabled = true;
+        post_command(&cmd);
+    } else if (strcmp(arg, "auto") == 0) {
+        /* 退手动 or 退维护：读快照看当前在哪，发对应退出命令 */
+        status_snapshot_t s;
+        if (control_task_get_snapshot(&s) == APP_OK &&
+            s.state == SYSTEM_STATE_MAINTENANCE) {
+            cmd.type = CONTROL_COMMAND_SET_MAINTENANCE_MODE;
+        } else {
+            cmd.type = CONTROL_COMMAND_SET_MANUAL_MODE;
+        }
+        cmd.enabled = false;
+        post_command(&cmd);
+    } else {
+        printf("[CLI] usage: mode auto|manual|maint\r\n");
+    }
+}
+
+static void cli_cmd_pump(const char *arg)
+{
+    char which[8], action[8];
+    control_command_t cmd;
+    memset(&cmd, 0, sizeof(cmd));
+
+    if (sscanf(arg, "%7s %7s", which, action) != 2) {
+        printf("[CLI] usage: pump fill|drain on|off\r\n");
+        return;
+    }
+    cmd.type = CONTROL_COMMAND_SET_PUMP_STATE;
+    if (strcmp(which, "fill") == 0) {
+        cmd.pump = MANUAL_PUMP_FILL;
+    } else if (strcmp(which, "drain") == 0) {
+        cmd.pump = MANUAL_PUMP_DRAIN;
+    } else {
+        printf("[CLI] usage: pump fill|drain on|off\r\n");
+        return;
+    }
+    if (strcmp(action, "on") == 0) {
+        cmd.enabled = true;
+    } else if (strcmp(action, "off") == 0) {
+        cmd.enabled = false;
+    } else {
+        printf("[CLI] usage: pump fill|drain on|off\r\n");
+        return;
+    }
+    post_command(&cmd);
+}
+
+static void cli_cmd_feed(const char *arg)
+{
+    int ml = 0;
+    control_command_t cmd;
+    memset(&cmd, 0, sizeof(cmd));
+
+    /* feed <ml>：毫升，转 0.1mL（×10）；uint16 上限对应 6553 ml */
+    if (sscanf(arg, "%d", &ml) != 1 || ml <= 0 || ml > 6553) {
+        printf("[CLI] usage: feed <ml>  (1~6553)\r\n");
+        return;
+    }
+    cmd.type = CONTROL_COMMAND_START_FEEDING;
+    cmd.volume_tenth_ml = (uint16_t)(ml * 10);
+    post_command(&cmd);
+}
+
+static void cli_cmd_wave(const char *arg)
+{
+    (void)arg;
+    printf("[CLI] wave: TODO (造浪/恒流语义待团队讨论)\r\n");
+}
+
+static void cli_cmd_ack(void)
+{
+    control_command_t cmd;
+    memset(&cmd, 0, sizeof(cmd));
+    cmd.type = CONTROL_COMMAND_ACK_FAULT;
+    post_command(&cmd);
+}
+
+static void cli_cmd_set(const char *arg)
+{
+    system_params_t p;
+    float v1 = 0.0f, v2 = 0.0f;
+
+    /* 先读出现有参数（若首次空片会自动填默认值） */
+    (void)param_store_load(&p);
+
+    if (strcmp(arg, "show") == 0) {
+        printf("[PARAM] T_low=%.1fC T_tgt=%.1fC TDS=%.0fppm flow=%.2fL/m\r\n",
+               (double)p.temp_low_c, (double)p.temp_target_c,
+               (double)p.tds_change_ppm, (double)p.circ_flow_lpm);
+        return;
+    } else if (strncmp(arg, "tds ", 4) == 0 && sscanf(arg + 4, "%f", &v1) == 1) {
+        p.tds_change_ppm = v1;
+    } else if (strncmp(arg, "temp ", 5) == 0 && sscanf(arg + 5, "%f %f", &v1, &v2) == 2) {
+        p.temp_low_c    = v1;
+        p.temp_target_c = v2;
+    } else if (strncmp(arg, "flow ", 5) == 0 && sscanf(arg + 5, "%f", &v1) == 1) {
+        p.circ_flow_lpm = v1;
+    } else {
+        printf("[CLI] usage: set show | set tds <ppm> | set temp <low> <tgt> | set flow <lpm>\r\n");
+        return;
+    }
+
+    if (param_store_save(&p) == APP_OK) {
+        printf("[CLI] saved: T_low=%.1f T_tgt=%.1f TDS=%.0f flow=%.2f\r\n",
+               (double)p.temp_low_c, (double)p.temp_target_c,
+               (double)p.tds_change_ppm, (double)p.circ_flow_lpm);
+    } else {
+        printf("[CLI] save failed (range invalid or EEPROM error)\r\n");
+    }
+}
+
+static void cli_process_line(const char *line)
+{
+    if (strcmp(line, "status") == 0) {
+        cli_cmd_status();
+    } else if (strncmp(line, "mode ", 5) == 0) {
+        cli_cmd_mode(line + 5);
+    } else if (strncmp(line, "pump ", 5) == 0) {
+        cli_cmd_pump(line + 5);
+    } else if (strncmp(line, "feed ", 5) == 0) {
+        cli_cmd_feed(line + 5);
+    } else if (strncmp(line, "wave ", 5) == 0) {
+        cli_cmd_wave(line + 5);
+    } else if (strcmp(line, "ack") == 0) {
+        cli_cmd_ack();
+    } else if (strncmp(line, "set ", 4) == 0) {
+        cli_cmd_set(line + 4);
+    } else {
+        printf("[CLI] unknown: %s\r\n", line);
+    }
+}
+
+static void cli_task(void *pvParameters)
+{
+    (void)pvParameters;
+    char line[UART_LINE_MAX];
+
+    for (;;) {
+        /* 阻塞等串口一行（BSP 中断/DMA 攒好后投进队列），最多 500ms；
+           超时就打心跳，有数据就解析 */
+        if (xQueueReceive(xUartLineQueue, line, pdMS_TO_TICKS(500U)) == pdPASS) {
+            cli_process_line(line);
+        }
+        xEventGroupSetBits(xHeartbeatGroup, HEARTBEAT_CLI);
+    }
+}
+
 void cli_task_init(void)
 {
+    /* TODO 合流后 BSP 补齐 bsp_uart_set_line_callback 时取消注释：
+     * bsp_uart_set_line_callback(cli_uart_line_cb);
+     */
+    (void)cli_uart_line_cb;
+
+    BaseType_t ret = xTaskCreate(cli_task, "cli",
+                                 CLI_TASK_STACK, NULL, CLI_TASK_PRIO,
+                                 &xCliTaskHandle);
+    if (ret != pdPASS) {
+        printf("[FATAL] create cli_task failed\r\n");
+    }
 }

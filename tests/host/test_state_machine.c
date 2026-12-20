@@ -44,6 +44,16 @@ static app_err_t send_luminosity(int raw_value, bool valid)
     return state_machine_process_sensor_event(&machine, &event);
 }
 
+static app_err_t send_tds(float ppm, bool valid)
+{
+    sensor_event_t event = {
+        .type = SENSOR_EVENT_TDS,
+        .valid = valid,
+        .value.tds_ppm = ppm
+    };
+    return state_machine_process_sensor_event(&machine, &event);
+}
+
 static void assert_state_and_outputs(system_state_t state, bool fill, bool drain, bool heater)
 {
     const fake_port_state_t *outputs = fake_port_get_state();
@@ -888,6 +898,27 @@ static app_err_t send_ack_fault(void)
     return state_machine_process_command(&machine, &command);
 }
 
+static app_err_t set_maintenance_mode(bool enabled)
+{
+    control_command_t command = {
+        .type = CONTROL_COMMAND_SET_MAINTENANCE_MODE,
+        .pump = MANUAL_PUMP_OFF,
+        .enabled = enabled
+    };
+    return state_machine_process_command(&machine, &command);
+}
+
+static app_err_t start_feeding(uint16_t volume_tenth_ml)
+{
+    control_command_t command = {
+        .type = CONTROL_COMMAND_START_FEEDING,
+        .pump = MANUAL_PUMP_OFF,
+        .enabled = false,
+        .volume_tenth_ml = volume_tenth_ml
+    };
+    return state_machine_process_command(&machine, &command);
+}
+
 /* 47. 进入手动模式需要有效关键传感读数，控制水泵需要先进入手动模式 */
 static void test_manual_requires_valid_readings_and_mode(void)
 {
@@ -911,7 +942,7 @@ static void test_manual_entry_stops_automatic_outputs(void)
     TEST_ASSERT_FALSE(machine.heater_enabled);
 }
 
-/* 49. 手动水泵仍受满缸（8 cm）与空缸（25 cm）安全边界保护 */
+/* 49. 手动水泵受独立安全边界（9 cm ~ 24 cm）保护，撞界自动停泵并留在 MANUAL */
 static void test_manual_pumps_respect_level_limits(void)
 {
     TEST_ASSERT_EQUAL(APP_OK, send_level(14.0f, true));
@@ -919,14 +950,39 @@ static void test_manual_pumps_respect_level_limits(void)
     TEST_ASSERT_EQUAL(APP_OK, set_manual_mode(true));
     TEST_ASSERT_EQUAL(APP_OK, set_manual_pump(MANUAL_PUMP_FILL, true));
     assert_state_and_outputs(SYSTEM_STATE_MANUAL, true, false, false);
-    TEST_ASSERT_EQUAL(APP_OK, send_level(8.0f, true));
+    TEST_ASSERT_EQUAL(APP_OK, send_level(9.0f, true));
     assert_state_and_outputs(SYSTEM_STATE_MANUAL, false, false, false);
     TEST_ASSERT_EQUAL(APP_ERR_INVALID_STATE, set_manual_pump(MANUAL_PUMP_FILL, true));
     TEST_ASSERT_EQUAL(APP_OK, set_manual_pump(MANUAL_PUMP_DRAIN, true));
     assert_state_and_outputs(SYSTEM_STATE_MANUAL, false, true, false);
-    TEST_ASSERT_EQUAL(APP_OK, send_level(25.0f, true));
+    TEST_ASSERT_EQUAL(APP_OK, send_level(24.0f, true));
     assert_state_and_outputs(SYSTEM_STATE_MANUAL, false, false, false);
     TEST_ASSERT_EQUAL(APP_ERR_INVALID_STATE, set_manual_pump(MANUAL_PUMP_DRAIN, true));
+}
+
+/* 49b. 手动撞界停泵后切回自动（含 ±0.5cm 晃动），不会触发自动反向抽/补水 */
+static void test_manual_limit_exit_does_not_trigger_auto_reversal(void)
+{
+    TEST_ASSERT_EQUAL(APP_OK, send_level(14.0f, true));
+    TEST_ASSERT_EQUAL(APP_OK, send_temperature(27.0f, true));
+    TEST_ASSERT_EQUAL(APP_OK, set_manual_mode(true));
+
+    /* 手动补水撞 9.0cm 停泵 → 退出自动 → 即使晃动到 8.5cm 仍留在 IDLE 不抽水 */
+    TEST_ASSERT_EQUAL(APP_OK, set_manual_pump(MANUAL_PUMP_FILL, true));
+    TEST_ASSERT_EQUAL(APP_OK, send_level(9.0f, true));
+    assert_state_and_outputs(SYSTEM_STATE_MANUAL, false, false, false);
+    TEST_ASSERT_EQUAL(APP_OK, set_manual_mode(false));
+    TEST_ASSERT_EQUAL(APP_OK, send_level(8.5f, true));
+    assert_state_and_outputs(SYSTEM_STATE_IDLE, false, false, false);
+
+    /* 手动排水撞 24.0cm 停泵 → 退出自动 → 即使晃动到 24.5cm 仍留在 IDLE 不补水 */
+    TEST_ASSERT_EQUAL(APP_OK, set_manual_mode(true));
+    TEST_ASSERT_EQUAL(APP_OK, set_manual_pump(MANUAL_PUMP_DRAIN, true));
+    TEST_ASSERT_EQUAL(APP_OK, send_level(24.0f, true));
+    assert_state_and_outputs(SYSTEM_STATE_MANUAL, false, false, false);
+    TEST_ASSERT_EQUAL(APP_OK, set_manual_mode(false));
+    TEST_ASSERT_EQUAL(APP_OK, send_level(24.5f, true));
+    assert_state_and_outputs(SYSTEM_STATE_IDLE, false, false, false);
 }
 
 /* 50. 重复下发相同的手动命令不延长已开启水泵的超时计时 */
@@ -1094,6 +1150,211 @@ static void test_ack_fault_waits_for_sensor_recovery_if_sensor_invalid(void)
     assert_state_and_outputs(SYSTEM_STATE_IDLE, false, false, false);
 }
 
+/* 维护模式（MAINTENANCE）测试 */
+static void test_maintenance_entry_stops_all_outputs(void)
+{
+    TEST_ASSERT_EQUAL(APP_OK, send_temperature(27.0f, true));
+    TEST_ASSERT_EQUAL(APP_OK, send_level(25.1f, true));
+    assert_state_and_outputs(SYSTEM_STATE_FILLING, true, false, false);
+
+    TEST_ASSERT_EQUAL(APP_OK, set_maintenance_mode(true));
+    assert_state_and_outputs(SYSTEM_STATE_MAINTENANCE, false, false, false);
+}
+
+static void test_maintenance_exit_returns_idle(void)
+{
+    TEST_ASSERT_EQUAL(APP_OK, set_maintenance_mode(true));
+    assert_state_and_outputs(SYSTEM_STATE_MAINTENANCE, false, false, false);
+
+    TEST_ASSERT_EQUAL(APP_OK, set_maintenance_mode(false));
+    assert_state_and_outputs(SYSTEM_STATE_IDLE, false, false, false);
+}
+
+static void test_maintenance_ignores_sensor_events(void)
+{
+    TEST_ASSERT_EQUAL(APP_OK, set_maintenance_mode(true));
+    assert_state_and_outputs(SYSTEM_STATE_MAINTENANCE, false, false, false);
+
+    TEST_ASSERT_EQUAL(APP_OK, send_temperature(23.0f, true));
+    TEST_ASSERT_EQUAL(APP_OK, send_level(25.1f, true));
+    assert_state_and_outputs(SYSTEM_STATE_MAINTENANCE, false, false, false);
+}
+
+static void test_maintenance_entry_is_idempotent(void)
+{
+    TEST_ASSERT_EQUAL(APP_OK, set_maintenance_mode(true));
+    TEST_ASSERT_EQUAL(APP_OK, set_maintenance_mode(true));
+    assert_state_and_outputs(SYSTEM_STATE_MAINTENANCE, false, false, false);
+}
+
+static void test_maintenance_exit_when_not_in_maintenance(void)
+{
+    TEST_ASSERT_EQUAL(APP_OK, set_maintenance_mode(false));
+    assert_state_and_outputs(SYSTEM_STATE_IDLE, false, false, false);
+}
+
+/* 喂食（FEEDING）测试 */
+static void test_feeding_entry_records_volume(void)
+{
+    TEST_ASSERT_EQUAL(APP_OK, start_feeding(100));
+    assert_state_and_outputs(SYSTEM_STATE_FEEDING, false, false, false);
+    TEST_ASSERT_EQUAL_UINT(100U, machine.feeding_volume_tenth_ml);
+}
+
+static void test_feeding_rejects_zero_volume(void)
+{
+    TEST_ASSERT_EQUAL(APP_ERR_INVALID_ARG, start_feeding(0));
+    assert_state_and_outputs(SYSTEM_STATE_IDLE, false, false, false);
+}
+
+static void test_feeding_entry_is_idempotent(void)
+{
+    TEST_ASSERT_EQUAL(APP_OK, start_feeding(100));
+    TEST_ASSERT_EQUAL(APP_OK, start_feeding(200));
+    assert_state_and_outputs(SYSTEM_STATE_FEEDING, false, false, false);
+    TEST_ASSERT_EQUAL_UINT(100U, machine.feeding_volume_tenth_ml);
+}
+
+static void test_feeding_dose_completed_returns_idle(void)
+{
+    TEST_ASSERT_EQUAL(APP_OK, start_feeding(100));
+    TEST_ASSERT_EQUAL(APP_OK, state_machine_process_async_event(&machine, ASYNC_EVENT_DOSE_COMPLETED));
+    assert_state_and_outputs(SYSTEM_STATE_IDLE, false, false, false);
+}
+
+static void test_feeding_dose_fault_enters_error(void)
+{
+    TEST_ASSERT_EQUAL(APP_OK, start_feeding(100));
+    TEST_ASSERT_EQUAL(APP_OK, state_machine_process_async_event(&machine, ASYNC_EVENT_DOSE_FAULT));
+    assert_state_and_outputs(SYSTEM_STATE_ERROR, false, false, false);
+}
+
+static void test_feeding_timeout_enters_error(void)
+{
+    uint32_t started_ms;
+
+    TEST_ASSERT_EQUAL(APP_OK, start_feeding(100));
+    started_ms = machine.operation_started_ms;
+
+    TEST_ASSERT_EQUAL(APP_OK, state_machine_check_operation_timeout(&machine, started_ms + 60000U - 1U));
+    assert_state_and_outputs(SYSTEM_STATE_FEEDING, false, false, false);
+    TEST_ASSERT_FALSE(machine.operation_timed_out);
+
+    TEST_ASSERT_EQUAL(APP_OK, state_machine_check_operation_timeout(&machine, started_ms + 60000U));
+    assert_state_and_outputs(SYSTEM_STATE_ERROR, false, false, false);
+    TEST_ASSERT_TRUE(machine.operation_timed_out);
+}
+
+static void test_feeding_async_event_wrong_state_ignored(void)
+{
+    TEST_ASSERT_EQUAL(APP_OK, state_machine_process_async_event(&machine, ASYNC_EVENT_DOSE_COMPLETED));
+    assert_state_and_outputs(SYSTEM_STATE_IDLE, false, false, false);
+}
+
+/* 换水（WATER_CHANGE）测试 */
+static void test_water_change_triggered_by_high_tds(void)
+{
+    TEST_ASSERT_EQUAL(APP_OK, send_temperature(27.0f, true));
+    TEST_ASSERT_EQUAL(APP_OK, send_level(14.0f, true));
+    assert_state_and_outputs(SYSTEM_STATE_IDLE, false, false, false);
+
+    TEST_ASSERT_EQUAL(APP_OK, send_tds(500.0f, true));
+    assert_state_and_outputs(SYSTEM_STATE_WATER_CHANGE, false, true, false);
+    TEST_ASSERT_EQUAL_INT(WATER_CHANGE_PHASE_DRAIN, machine.water_change_phase);
+}
+
+static void test_water_change_drain_then_fill(void)
+{
+    TEST_ASSERT_EQUAL(APP_OK, send_temperature(27.0f, true));
+    TEST_ASSERT_EQUAL(APP_OK, send_level(14.0f, true));
+    TEST_ASSERT_EQUAL(APP_OK, send_tds(500.0f, true));
+    assert_state_and_outputs(SYSTEM_STATE_WATER_CHANGE, false, true, false);
+
+    TEST_ASSERT_EQUAL(APP_OK, send_level(24.0f, true));
+    assert_state_and_outputs(SYSTEM_STATE_WATER_CHANGE, true, false, false);
+    TEST_ASSERT_EQUAL_INT(WATER_CHANGE_PHASE_FILL, machine.water_change_phase);
+}
+
+static void test_water_change_fill_completes(void)
+{
+    TEST_ASSERT_EQUAL(APP_OK, send_temperature(27.0f, true));
+    TEST_ASSERT_EQUAL(APP_OK, send_level(14.0f, true));
+    TEST_ASSERT_EQUAL(APP_OK, send_tds(500.0f, true));
+    TEST_ASSERT_EQUAL(APP_OK, send_level(24.0f, true));
+
+    TEST_ASSERT_EQUAL(APP_OK, send_level(14.0f, true));
+    assert_state_and_outputs(SYSTEM_STATE_IDLE, false, false, false);
+}
+
+static void test_water_change_critical_fault_enters_error(void)
+{
+    TEST_ASSERT_EQUAL(APP_OK, send_temperature(27.0f, true));
+    TEST_ASSERT_EQUAL(APP_OK, send_level(14.0f, true));
+    TEST_ASSERT_EQUAL(APP_OK, send_tds(500.0f, true));
+    assert_state_and_outputs(SYSTEM_STATE_WATER_CHANGE, false, true, false);
+
+    TEST_ASSERT_EQUAL(APP_OK, send_level(14.0f, false));
+    assert_state_and_outputs(SYSTEM_STATE_ERROR, false, false, false);
+}
+
+static void test_water_change_timeout_enters_error(void)
+{
+    uint32_t started_ms;
+
+    TEST_ASSERT_EQUAL(APP_OK, send_temperature(27.0f, true));
+    TEST_ASSERT_EQUAL(APP_OK, send_level(14.0f, true));
+    TEST_ASSERT_EQUAL(APP_OK, send_tds(500.0f, true));
+    started_ms = machine.operation_started_ms;
+
+    TEST_ASSERT_EQUAL(APP_OK, state_machine_check_operation_timeout(&machine, started_ms + 600000U));
+    assert_state_and_outputs(SYSTEM_STATE_ERROR, false, false, false);
+    TEST_ASSERT_TRUE(machine.operation_timed_out);
+}
+
+static void test_water_change_normal_tds_does_not_trigger(void)
+{
+    TEST_ASSERT_EQUAL(APP_OK, send_temperature(27.0f, true));
+    TEST_ASSERT_EQUAL(APP_OK, send_level(14.0f, true));
+    TEST_ASSERT_EQUAL(APP_OK, send_tds(300.0f, true));
+    assert_state_and_outputs(SYSTEM_STATE_IDLE, false, false, false);
+}
+
+/* 异步故障事件（干转/节点离线）测试 */
+static void test_pump_dry_run_enters_error(void)
+{
+    TEST_ASSERT_EQUAL(APP_OK, state_machine_process_async_event(&machine, ASYNC_EVENT_PUMP_DRY_RUN));
+    assert_state_and_outputs(SYSTEM_STATE_ERROR, false, false, false);
+    TEST_ASSERT_TRUE(machine.pump_dry_run);
+}
+
+static void test_can_module_offline_returns_idle(void)
+{
+    TEST_ASSERT_EQUAL(APP_OK, start_feeding(100));
+    assert_state_and_outputs(SYSTEM_STATE_FEEDING, false, false, false);
+
+    TEST_ASSERT_EQUAL(APP_OK, state_machine_process_async_event(&machine, ASYNC_EVENT_CAN_MODULE_OFFLINE));
+    assert_state_and_outputs(SYSTEM_STATE_IDLE, false, false, false);
+    TEST_ASSERT_TRUE(machine.module_offline);
+}
+
+static void test_can_module_online_clears_flag(void)
+{
+    TEST_ASSERT_EQUAL(APP_OK, state_machine_process_async_event(&machine, ASYNC_EVENT_CAN_MODULE_OFFLINE));
+    TEST_ASSERT_TRUE(machine.module_offline);
+
+    TEST_ASSERT_EQUAL(APP_OK, state_machine_process_async_event(&machine, ASYNC_EVENT_CAN_MODULE_ONLINE));
+    TEST_ASSERT_FALSE(machine.module_offline);
+}
+
+static void test_feeding_rejected_when_module_offline(void)
+{
+    TEST_ASSERT_EQUAL(APP_OK, state_machine_process_async_event(&machine, ASYNC_EVENT_CAN_MODULE_OFFLINE));
+    TEST_ASSERT_TRUE(machine.module_offline);
+
+    TEST_ASSERT_EQUAL(APP_ERR_INVALID_STATE, start_feeding(100));
+    assert_state_and_outputs(SYSTEM_STATE_IDLE, false, false, false);
+}
+
 void register_state_machine_tests(void)
 {
     RUN_TEST(test_initialization_disables_actuators);
@@ -1145,6 +1406,7 @@ void register_state_machine_tests(void)
     RUN_TEST(test_manual_requires_valid_readings_and_mode);
     RUN_TEST(test_manual_entry_stops_automatic_outputs);
     RUN_TEST(test_manual_pumps_respect_level_limits);
+    RUN_TEST(test_manual_limit_exit_does_not_trigger_auto_reversal);
     RUN_TEST(test_manual_updates_do_not_extend_timeout);
     RUN_TEST(test_manual_pump_timeouts_block_mode_changes);
     RUN_TEST(test_manual_exit_resumes_automatic_control);
@@ -1155,4 +1417,26 @@ void register_state_machine_tests(void)
     RUN_TEST(test_ack_fault_rejected_while_actuator_fault_pending);
     RUN_TEST(test_ack_fault_rejected_when_no_timeout_fault);
     RUN_TEST(test_ack_fault_waits_for_sensor_recovery_if_sensor_invalid);
+    RUN_TEST(test_maintenance_entry_stops_all_outputs);
+    RUN_TEST(test_maintenance_exit_returns_idle);
+    RUN_TEST(test_maintenance_ignores_sensor_events);
+    RUN_TEST(test_maintenance_entry_is_idempotent);
+    RUN_TEST(test_maintenance_exit_when_not_in_maintenance);
+    RUN_TEST(test_feeding_entry_records_volume);
+    RUN_TEST(test_feeding_rejects_zero_volume);
+    RUN_TEST(test_feeding_entry_is_idempotent);
+    RUN_TEST(test_feeding_dose_completed_returns_idle);
+    RUN_TEST(test_feeding_dose_fault_enters_error);
+    RUN_TEST(test_feeding_timeout_enters_error);
+    RUN_TEST(test_feeding_async_event_wrong_state_ignored);
+    RUN_TEST(test_water_change_triggered_by_high_tds);
+    RUN_TEST(test_water_change_drain_then_fill);
+    RUN_TEST(test_water_change_fill_completes);
+    RUN_TEST(test_water_change_critical_fault_enters_error);
+    RUN_TEST(test_water_change_timeout_enters_error);
+    RUN_TEST(test_water_change_normal_tds_does_not_trigger);
+    RUN_TEST(test_pump_dry_run_enters_error);
+    RUN_TEST(test_can_module_offline_returns_idle);
+    RUN_TEST(test_can_module_online_clears_flag);
+    RUN_TEST(test_feeding_rejected_when_module_offline);
 }

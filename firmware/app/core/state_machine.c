@@ -16,12 +16,18 @@
 #define LEVEL_EMPTY_DISTANCE_CM   25.0f   /* 空缸液位距离阈值（越大水越少） */
 #define LEVEL_FULL_DISTANCE_CM    8.0f    /* 满缸液位距离阈值（越小水越多） */
 #define LEVEL_TARGET_DISTANCE_CM  14.0f   /* 自动补水/排水的目标距离 */
+#define MANUAL_LEVEL_FULL_DISTANCE_CM   9.0f   /* 手动补水上限（比自动 8cm 缩 1cm，防切回自动立刻抽水抵消） */
+#define MANUAL_LEVEL_EMPTY_DISTANCE_CM  24.0f  /* 手动排水下限（比自动 25cm 缩 1cm，防切回自动立刻补水抵消） */
 #define TEMPERATURE_LOW_C         24.0f   /* 触发加热的低温阈值 */
 #define TEMPERATURE_TARGET_C      26.0f   /* 停止加热的目标温度阈值 */
+#define TDS_HIGH_PPM              400.0f  /* TDS 超标触发换水阈值（ppm） */
+#define WATER_CHANGE_DRAIN_TARGET_CM  24.0f  /* 换水排水目标距离（接近空缸） */
 
 #define FILLING_TIMEOUT_MS        300000U   /* 补水最长允许 5 分钟 */
 #define DRAINING_TIMEOUT_MS       300000U   /* 排水最长允许 5 分钟 */
 #define HEATING_TIMEOUT_MS        3600000U  /* 加热最长允许 60 分钟 */
+#define FEEDING_TIMEOUT_MS        60000U    /* 喂食投加最长允许 60 秒 */
+#define WATER_CHANGE_TIMEOUT_MS   600000U  /* 换水最长允许 10 分钟 */
 
 const char *state_machine_state_to_string(system_state_t state)
 {
@@ -38,6 +44,12 @@ const char *state_machine_state_to_string(system_state_t state)
             return "MANUAL";
         case SYSTEM_STATE_ERROR:
             return "ERROR";
+        case SYSTEM_STATE_WATER_CHANGE:
+            return "WATER_CHANGE";
+        case SYSTEM_STATE_FEEDING:
+            return "FEEDING";
+        case SYSTEM_STATE_MAINTENANCE:
+            return "MAINTENANCE";
         default:
             return "UNKNOWN";
     }
@@ -64,7 +76,9 @@ static void set_state(state_machine_t *machine, system_state_t next_state, const
     }
     if (next_state == SYSTEM_STATE_FILLING ||
         next_state == SYSTEM_STATE_DRAINING ||
-        next_state == SYSTEM_STATE_HEATING) {
+        next_state == SYSTEM_STATE_HEATING ||
+        next_state == SYSTEM_STATE_FEEDING ||
+        next_state == SYSTEM_STATE_WATER_CHANGE) {
         machine->operation_started_ms = machine->port->now_ms();
     }
 }
@@ -123,6 +137,13 @@ static app_err_t apply_outputs_for_state(state_machine_t *machine)
             break;
         case SYSTEM_STATE_HEATING:
             heater_enabled = true;
+            break;
+        case SYSTEM_STATE_WATER_CHANGE:
+            if (machine->water_change_phase == WATER_CHANGE_PHASE_DRAIN) {
+                drain_enabled = true;
+            } else {
+                fill_enabled = true;
+            }
             break;
         case SYSTEM_STATE_MANUAL:
             fill_enabled = (machine->manual_pump == MANUAL_PUMP_FILL);
@@ -248,6 +269,27 @@ static void update_sensor_context(state_machine_t *machine, const sensor_event_t
                 event->valid ? event->value.luminosity_raw : machine->luminosity_raw
             );
             break;
+        case SENSOR_EVENT_TDS:
+            machine->tds_received = true;
+            machine->tds_valid = event->valid;
+            if (event->valid) {
+                machine->tds_ppm = event->value.tds_ppm;
+            }
+            break;
+        case SENSOR_EVENT_LEAK:
+            machine->leak_received = true;
+            machine->leak_valid = event->valid;
+            if (event->valid) {
+                machine->leak = event->value.leak;
+            }
+            break;
+        case SENSOR_EVENT_FLOAT_LOW:
+            machine->float_low_received = true;
+            machine->float_low_valid = event->valid;
+            if (event->valid) {
+                machine->float_low = event->value.float_low;
+            }
+            break;
     }
 }
 
@@ -289,6 +331,14 @@ static void handle_idle_state(state_machine_t *machine)
 
     if (machine->level_cm < LEVEL_FULL_DISTANCE_CM) {
         set_state(machine, SYSTEM_STATE_DRAINING, "level distance below full threshold");
+        return;
+    }
+
+    /* TDS 超标触发换水（先排后补），优先级高于加热 */
+    if (machine->tds_received && machine->tds_valid &&
+        machine->tds_ppm > TDS_HIGH_PPM) {
+        machine->water_change_phase = WATER_CHANGE_PHASE_DRAIN;
+        set_state(machine, SYSTEM_STATE_WATER_CHANGE, "TDS exceeds limit, start water change");
         return;
     }
 
@@ -361,9 +411,9 @@ static void handle_manual_state(state_machine_t *machine)
         return;
     }
 
-    /* 手动模式依然受物理水位边界保护，防止溢出或抽空 */
-    if ((machine->manual_pump == MANUAL_PUMP_FILL && machine->level_cm <= LEVEL_FULL_DISTANCE_CM) ||
-        (machine->manual_pump == MANUAL_PUMP_DRAIN && machine->level_cm >= LEVEL_EMPTY_DISTANCE_CM)) {
+    /* 手动模式独立水位边界（9~24cm，比自动 8~25cm 各缩 1cm 抗晃动缓冲，撞界停泵留在 MANUAL） */
+    if ((machine->manual_pump == MANUAL_PUMP_FILL && machine->level_cm <= MANUAL_LEVEL_FULL_DISTANCE_CM) ||
+        (machine->manual_pump == MANUAL_PUMP_DRAIN && machine->level_cm >= MANUAL_LEVEL_EMPTY_DISTANCE_CM)) {
         machine->manual_pump = MANUAL_PUMP_OFF;
         machine->operation_started_ms = 0U;
         APP_LOG("[STATE] Manual pump stopped at the water level limit\n");
@@ -390,6 +440,50 @@ static void handle_error_state(state_machine_t *machine)
     set_state(machine, SYSTEM_STATE_IDLE, "error conditions cleared");
 }
 
+static void handle_water_change_state(state_machine_t *machine)
+{
+    if (has_critical_sensor_fault(machine)) {
+        set_state(machine, SYSTEM_STATE_ERROR, "critical sensor invalid while water change");
+        return;
+    }
+
+    if (machine->water_change_phase == WATER_CHANGE_PHASE_DRAIN) {
+        /* 排水阶段：脏水排到接近空缸后切换为补水 */
+        if (machine->level_cm >= WATER_CHANGE_DRAIN_TARGET_CM) {
+            machine->water_change_phase = WATER_CHANGE_PHASE_FILL;
+            APP_LOG("[STATE] Water change drain done, switching to fill phase\n");
+        }
+    } else {
+        /* 补水阶段：补到目标水位后换水完成 */
+        if (machine->level_cm <= LEVEL_TARGET_DISTANCE_CM) {
+            set_state(machine, SYSTEM_STATE_IDLE, "water change completed");
+            return;
+        }
+    }
+
+    APP_LOG("[STATE] Staying in WATER_CHANGE | phase=%s\n",
+            machine->water_change_phase == WATER_CHANGE_PHASE_DRAIN ? "DRAIN" : "FILL");
+}
+
+static void handle_feeding_state(state_machine_t *machine)
+{
+    if (has_critical_sensor_fault(machine)) {
+        set_state(machine, SYSTEM_STATE_ERROR, "critical sensor invalid while feeding");
+        return;
+    }
+
+    /* 喂食期间保持 FEEDING，等待异步事件 DOSE_COMPLETED 或超时；
+       投加与循环泵动作由 control_task 根据状态执行 */
+    APP_LOG("[STATE] Staying in FEEDING | waiting for dose completion\n");
+}
+
+static void handle_maintenance_state(state_machine_t *machine)
+{
+    (void)machine;
+    /* 维护模式：不自动响应任何传感器事件，所有输出保持关闭；
+       退出维护由 CONTROL_COMMAND_SET_MAINTENANCE_MODE(enabled=false) 命令处理 */
+}
+
 static void evaluate_state(state_machine_t *machine)
 {
     APP_LOG("[STATE] Evaluating state: %s\n", state_machine_state_to_string(machine->state));
@@ -413,6 +507,15 @@ static void evaluate_state(state_machine_t *machine)
         case SYSTEM_STATE_ERROR:
             handle_error_state(machine);
             break;
+        case SYSTEM_STATE_WATER_CHANGE:
+            handle_water_change_state(machine);
+            break;
+        case SYSTEM_STATE_FEEDING:
+            handle_feeding_state(machine);
+            break;
+        case SYSTEM_STATE_MAINTENANCE:
+            handle_maintenance_state(machine);
+            break;
     }
 }
 
@@ -434,6 +537,18 @@ app_err_t state_machine_init(state_machine_t *machine, const state_machine_port_
     machine->temperature_valid = false;
     machine->level_valid = false;
     machine->luminosity_valid = false;
+    machine->tds_ppm = 0.0f;
+    machine->leak = false;
+    machine->float_low = false;
+    machine->tds_received = false;
+    machine->leak_received = false;
+    machine->float_low_received = false;
+    machine->tds_valid = false;
+    machine->leak_valid = false;
+    machine->float_low_valid = false;
+    machine->water_change_phase = WATER_CHANGE_PHASE_DRAIN;
+    machine->pump_dry_run = false;
+    machine->module_offline = false;
     machine->actuator_fault = false;
     machine->operation_started_ms = 0U;
     machine->operation_timed_out = false;
@@ -508,6 +623,12 @@ app_err_t state_machine_check_operation_timeout(state_machine_t *machine, uint32
         case SYSTEM_STATE_HEATING:
             timeout_ms = HEATING_TIMEOUT_MS;
             break;
+        case SYSTEM_STATE_FEEDING:
+            timeout_ms = FEEDING_TIMEOUT_MS;
+            break;
+        case SYSTEM_STATE_WATER_CHANGE:
+            timeout_ms = WATER_CHANGE_TIMEOUT_MS;
+            break;
         case SYSTEM_STATE_MANUAL:
             if (machine->manual_pump == MANUAL_PUMP_OFF) {
                 return APP_OK;
@@ -540,7 +661,9 @@ app_err_t state_machine_process_command(state_machine_t *machine, const control_
     }
     if (command->type != CONTROL_COMMAND_SET_MANUAL_MODE &&
         command->type != CONTROL_COMMAND_SET_PUMP_STATE &&
-        command->type != CONTROL_COMMAND_ACK_FAULT) {
+        command->type !=  CONTROL_COMMAND_ACK_FAULT &&
+        command->type != CONTROL_COMMAND_SET_MAINTENANCE_MODE &&
+        command->type != CONTROL_COMMAND_START_FEEDING) {
         return APP_ERR_INVALID_ARG;
     }
     if (command->type == CONTROL_COMMAND_SET_PUMP_STATE &&
@@ -572,6 +695,39 @@ app_err_t state_machine_process_command(state_machine_t *machine, const control_
         return APP_ERR_INVALID_STATE;
     }
 
+    /* 维护模式：进入全关，退出回 IDLE（不响应任何传感器） */
+    if (command->type == CONTROL_COMMAND_SET_MAINTENANCE_MODE) {
+        if (!command->enabled) {
+            if (machine->state != SYSTEM_STATE_MAINTENANCE) {
+                return APP_OK;
+            }
+            set_state(machine, SYSTEM_STATE_IDLE, "maintenance mode disabled");
+            return apply_state_outputs(machine);
+        }
+        if (machine->state == SYSTEM_STATE_MAINTENANCE) {
+            return APP_OK;
+        }
+        set_state(machine, SYSTEM_STATE_MAINTENANCE, "maintenance mode enabled");
+        return apply_state_outputs(machine);
+    }
+
+    /* 喂食：进入 FEEDING，记录投加量（投加/停循环泵动作由 control_task 执行） */
+    if (command->type == CONTROL_COMMAND_START_FEEDING) {
+        if (machine->module_offline) {
+            APP_LOG("[STATE] Feeding rejected: CAN module offline\n");
+            return APP_ERR_INVALID_STATE;
+        }
+        if (command->volume_tenth_ml == 0U) {
+            return APP_ERR_INVALID_ARG;
+        }
+        if (machine->state == SYSTEM_STATE_FEEDING) {
+            return APP_OK;
+        }
+        machine->feeding_volume_tenth_ml = command->volume_tenth_ml;
+        set_state(machine, SYSTEM_STATE_FEEDING, "feeding started");
+        return apply_state_outputs(machine);
+    }
+
     if (command->type == CONTROL_COMMAND_SET_MANUAL_MODE) {
         if (!command->enabled) {
             if (machine->state != SYSTEM_STATE_MANUAL) {
@@ -599,24 +755,25 @@ app_err_t state_machine_process_command(state_machine_t *machine, const control_
         return APP_ERR_INVALID_STATE;
     }
 
-    previous_pump = machine->manual_pump;
-    handle_manual_state(machine);
+    previous_pump = machine->manual_pump;//获取当前手动泵状态
+    handle_manual_state(machine);//处理手动状态(判断手动水位是否合法)，可能会修改手动泵状态
     if (machine->state == SYSTEM_STATE_ERROR) {
         result = apply_state_outputs(machine);
         return (result == APP_OK) ? APP_ERR_INVALID_STATE : result;
-    }
+    }//如果手动泵状态发生变化，应用状态输出
     if (machine->manual_pump != previous_pump) {
         result = apply_state_outputs(machine);
         if (result != APP_OK) {
             return result;
-        }
+        }//如果手动泵状态发生变化(水位非法导致)，应用状态输出
     }
 
     if (command->enabled) {
-        if (command->pump == MANUAL_PUMP_FILL && machine->level_cm <= LEVEL_FULL_DISTANCE_CM) {
+        //如果命令启用手动泵，并且当前手动泵状态与命令不同，则更新手动泵状态和操作开始时间
+        if (command->pump == MANUAL_PUMP_FILL && machine->level_cm <= MANUAL_LEVEL_FULL_DISTANCE_CM) {
             return APP_ERR_INVALID_STATE;
         }
-        if (command->pump == MANUAL_PUMP_DRAIN && machine->level_cm >= LEVEL_EMPTY_DISTANCE_CM) {
+        if (command->pump == MANUAL_PUMP_DRAIN && machine->level_cm >= MANUAL_LEVEL_EMPTY_DISTANCE_CM) {
             return APP_ERR_INVALID_STATE;
         }
         if (machine->manual_pump != command->pump) {
@@ -624,9 +781,49 @@ app_err_t state_machine_process_command(state_machine_t *machine, const control_
             machine->operation_started_ms = machine->port->now_ms();
         }
     } else if (machine->manual_pump == command->pump) {
+        //如果命令禁用手动泵，并且当前手动泵状态与命令相同，则关闭手动泵并重置操作开始时间
         machine->manual_pump = MANUAL_PUMP_OFF;
         machine->operation_started_ms = 0U;
     }
 
     return apply_state_outputs(machine);
+}
+
+app_err_t state_machine_process_async_event(state_machine_t *machine, sys_async_event_t event)
+{
+    if (machine == NULL || machine->port == NULL) {
+        return APP_ERR_INVALID_ARG;
+    }
+
+    APP_LOG("[STATE] Processing async event | event=%d current_state=%s\n",
+            (int)event, state_machine_state_to_string(machine->state));
+
+    switch (event) {
+        case ASYNC_EVENT_DOSE_COMPLETED:
+            if (machine->state == SYSTEM_STATE_FEEDING) {
+                set_state(machine, SYSTEM_STATE_IDLE, "feeding dose completed");
+                return apply_state_outputs(machine);
+            }
+            break;
+        case ASYNC_EVENT_DOSE_FAULT:
+            if (machine->state == SYSTEM_STATE_FEEDING) {
+                set_state(machine, SYSTEM_STATE_ERROR, "feeding dose fault");
+                return apply_state_outputs(machine);
+            }
+            break;
+        case ASYNC_EVENT_PUMP_DRY_RUN:
+            machine->pump_dry_run = true;
+            set_state(machine, SYSTEM_STATE_ERROR, "circulation pump dry run");
+            return apply_state_outputs(machine);
+        case ASYNC_EVENT_CAN_MODULE_OFFLINE:
+            machine->module_offline = true;
+            set_state(machine, SYSTEM_STATE_IDLE, "CAN module offline");
+            return apply_state_outputs(machine);
+        case ASYNC_EVENT_CAN_MODULE_ONLINE:
+            machine->module_offline = false;
+            APP_LOG("[STATE] CAN module online\n");
+            break;
+    }
+
+    return APP_OK;
 }

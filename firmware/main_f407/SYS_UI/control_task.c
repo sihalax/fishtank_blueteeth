@@ -1,3 +1,5 @@
+#include <stdio.h>
+
 #include "control_task.h"
 
 #include "cli_task.h"
@@ -7,28 +9,249 @@
 #include "sensor_tasks.h"
 #include "sensors_act_if.h"
 #include "ui_lcd_task.h"
+#include "core/state_machine.h"
 
 /*
- * [成员 C 负责] 核心控制任务与系统应用总入口默认桩实现，待阶段 3 补全队列、状态快照与手动看门狗联动。
+ * [成员 C 负责] 核心控制任务与系统应用总入口。
+ * 第 1 步：创建队列/事件组/互斥量与 5 个常驻任务骨架（空循环 + 心跳）。
+ * 第 2 步：control_task 对接状态机——消费三队列驱动状态机，发布互斥锁保护的状态快照。
  */
+
+/* 共享句柄定义 */
+QueueHandle_t      xSensorQueue    = NULL;
+QueueHandle_t      xCommandQueue   = NULL;
+QueueHandle_t      xAsyncQueue     = NULL;
+QueueHandle_t      xUartLineQueue  = NULL;
+EventGroupHandle_t xHeartbeatGroup = NULL;
+SemaphoreHandle_t  xStatusMutex    = NULL;
+
+/* 5 个常驻任务句柄定义 */
+TaskHandle_t xControlTaskHandle = NULL;
+TaskHandle_t xSensorTaskHandle  = NULL;
+TaskHandle_t xCliTaskHandle     = NULL;
+TaskHandle_t xDiagTaskHandle    = NULL;
+TaskHandle_t xLcdTaskHandle     = NULL;
+
+/* 循环泵默认恒流目标流速（L/min），后续可接入参数存储或 wave 命令 */
+#define DEFAULT_CIRC_FLOW_LPM  1.0f
+
+/* 状态机实例与对外快照（快照由 xStatusMutex 保护） */
+static state_machine_t   g_machine;
+static status_snapshot_t g_snapshot;
+
+/* 状态机端口：执行器输出走成员 B 接口，时钟走 FreeRTOS 系统 tick */
+static uint32_t now_ms(void)
+{
+    /* portTICK_PERIOD_MS = 1000 / configTICK_RATE_HZ，本项目 configTICK_RATE_HZ=1000，即 1 tick = 1ms */
+    return (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
+}
+
+static const state_machine_port_t g_port = {
+    .set_pump   = actuator_set_pump,   /* 状态机开/关泵 → 成员 B 执行器 */
+    .set_heater = actuator_set_heater, /* 状态机开/关加热 → 成员 B 执行器 */
+    .now_ms     = now_ms               /* 状态机读时间 → FreeRTOS 系统 tick */
+};
+
+/* ---- 队列消费：把队列里积压的事件全部喂给状态机 ---- */
+
+static void drain_sensor_queue(void)
+{
+    sensor_event_t ev;
+    /* 第 3 个参数 0 = 非阻塞：队列空了立刻返回，不在这傻等 */
+    while (xQueueReceive(xSensorQueue, &ev, 0) == pdPASS) {
+        (void)state_machine_process_sensor_event(&g_machine, &ev);
+    }
+}
+
+static void drain_command_queue(void)
+{
+    control_command_t cmd;
+    /* 0 = 非阻塞，同上 */
+    while (xQueueReceive(xCommandQueue, &cmd, 0) == pdPASS) {
+        (void)state_machine_process_command(&g_machine, &cmd);
+    }
+}
+
+static void drain_async_queue(void)
+{
+    sys_async_event_t ev;
+    /* 0 = 非阻塞，同上 */
+    while (xQueueReceive(xAsyncQueue, &ev, 0) == pdPASS) {
+        (void)state_machine_process_async_event(&g_machine, ev);
+    }
+}
+
+/* ---- 快照发布：加锁拷贝状态机关键字段，供 LCD/CLI 读取 ---- */
+
+static void publish_snapshot(void)
+{
+    /* 等锁最多 10ms：拿不到说明 LCD/CLI 正在读，这个周期先跳过，下个周期再发布 */
+    if (xSemaphoreTake(xStatusMutex, pdMS_TO_TICKS(10U)) != pdPASS) {
+        return;
+    }
+
+    g_snapshot.state                   = g_machine.state;
+    g_snapshot.temperature_c           = g_machine.temperature_c;
+    g_snapshot.level_cm                = g_machine.level_cm;
+    g_snapshot.tds_ppm                 = g_machine.tds_ppm;
+    g_snapshot.leak                    = g_machine.leak;
+    g_snapshot.float_low               = g_machine.float_low;
+    g_snapshot.fill_enabled            = g_machine.fill_enabled;
+    g_snapshot.drain_enabled           = g_machine.drain_enabled;
+    g_snapshot.heater_enabled          = g_machine.heater_enabled;
+    g_snapshot.pump_dry_run            = g_machine.pump_dry_run;
+    g_snapshot.module_offline          = g_machine.module_offline;
+    g_snapshot.operation_timed_out     = g_machine.operation_timed_out;
+    g_snapshot.water_change_phase      = g_machine.water_change_phase;
+    g_snapshot.feeding_volume_tenth_ml = g_machine.feeding_volume_tenth_ml;
+
+    xSemaphoreGive(xStatusMutex);
+}
+
+app_err_t control_task_get_snapshot(status_snapshot_t *out)
+{
+    if (out == NULL || xStatusMutex == NULL) {
+        return APP_ERR_INVALID_ARG;
+    }
+    /* 等锁最多 10ms：拿不到说明控制任务正在写快照，这次读取失败 */
+    if (xSemaphoreTake(xStatusMutex, pdMS_TO_TICKS(10U)) != pdPASS) {
+        return APP_FAIL;
+    }
+    *out = g_snapshot;
+    xSemaphoreGive(xStatusMutex);
+    return APP_OK;
+}
+
+/* ---- 状态切换边沿联动：只在状态变化时执行一次外部动作 ---- */
+
+static void handle_state_transition(system_state_t prev, system_state_t cur)
+{
+    if (prev == cur) {
+        return;
+    }
+
+    /* 1. 刚离开 FEEDING：异常退出先保险停投加；正常回 IDLE 则恢复循环泵 */
+    if (prev == SYSTEM_STATE_FEEDING) {
+        if (cur != SYSTEM_STATE_IDLE) {
+            (void)can_master_stop_dosing();
+        } else {
+            circ_pump_set_mode(CIRC_PUMP_MODE_CONST, DEFAULT_CIRC_FLOW_LPM);
+        }
+    }
+
+    /* 2. 刚进入 FEEDING：暂停循环泵防冲散饲料，再通过 CAN 下发定量投加 */
+    if (cur == SYSTEM_STATE_FEEDING) {
+        circ_pump_set_mode(CIRC_PUMP_MODE_OFF, 0.0f);
+        if (can_master_start_dosing(g_machine.feeding_volume_tenth_ml) != APP_OK) {
+            printf("[CTRL] can_master_start_dosing failed\r\n");
+            (void)state_machine_process_async_event(&g_machine, ASYNC_EVENT_DOSE_FAULT);
+            return;
+        }
+    }
+
+    /* 3. 刚进入 ERROR 或 MAINTENANCE：安全兜底，停掉循环泵 */
+    if (cur == SYSTEM_STATE_ERROR || cur == SYSTEM_STATE_MAINTENANCE) {
+        circ_pump_set_mode(CIRC_PUMP_MODE_OFF, 0.0f);
+    }
+}
+
+/* ---- 核心控制任务：100ms 一个周期 ---- */
+
+static void control_task(void *pvParameters)
+{
+    (void)pvParameters;
+    TickType_t     last_wake  = xTaskGetTickCount();  /* 记下"上次醒来"的时刻 */
+    system_state_t prev_state = g_machine.state;      /* 记住上一周期的状态，用于边沿检测 */
+
+    for (;;) {
+        drain_sensor_queue();
+        drain_command_queue();
+        drain_async_queue();
+
+        (void)state_machine_check_operation_timeout(&g_machine, now_ms());
+
+        /* 状态若发生变化，执行外部联动（停/恢复循环泵、CAN 启停投加） */
+        handle_state_transition(prev_state, g_machine.state);
+        prev_state = g_machine.state;
+
+        publish_snapshot();
+
+        xEventGroupSetBits(xHeartbeatGroup, HEARTBEAT_CONTROL);
+        /* 100ms = 控制周期：每 100 毫秒把上面整套流程跑一遍（用 vTaskDelayUntil 保证节奏不漂移） */
+        vTaskDelayUntil(&last_wake, pdMS_TO_TICKS(100U));
+    }
+}
+
 void control_task_init(void)
 {
+    /* 先初始化状态机（内部会先把泵/加热全部关掉，保证上电安全），再创建控制任务 */
+    (void)state_machine_init(&g_machine, &g_port);
+
+    BaseType_t ret = xTaskCreate(control_task, "control",
+                                 CONTROL_TASK_STACK, NULL, CONTROL_TASK_PRIO,
+                                 &xControlTaskHandle);
+    if (ret != pdPASS) {
+        printf("[FATAL] create control_task failed\r\n");
+    }
 }
 
 app_err_t sys_post_async_event(sys_async_event_t event)
 {
-    (void)event;
+    if (xAsyncQueue == NULL) {
+        return APP_ERR_INVALID_ARG;
+    }
+    /* 0 = 非阻塞：队列满了立刻返回失败，不阻塞调用方（成员 A 的 ISR/任务） */
+    if (xQueueSend(xAsyncQueue, &event, 0) != pdPASS) {
+        return APP_FAIL;   /* 队列满，投递失败 */
+    }
     return APP_OK;
+}
+
+/* ==== 一次性系统启动任务（独立于 control_task，初始化完成后自毁释放栈） ==== */
+
+static void app_init_task(void *pvParameters)
+{
+    (void)pvParameters;
+
+    /* 1. 初始化各子系统驱动与参数存储（此时调度器已运行，可安全使用 vTaskDelay） */
+    param_store_init();
+    sensors_act_init();
+    motor_can_init();
+
+    /* 2. 创建全部共享通信对象：4 队列 + 心跳事件组 + 快照互斥锁 */
+    xSensorQueue    = xQueueCreate(SENSOR_QUEUE_LEN, sizeof(sensor_event_t));
+    xCommandQueue   = xQueueCreate(COMMAND_QUEUE_LEN, sizeof(control_command_t));
+    xAsyncQueue     = xQueueCreate(ASYNC_QUEUE_LEN, sizeof(sys_async_event_t));
+    xUartLineQueue  = xQueueCreate(UART_LINE_QUEUE_LEN, UART_LINE_MAX);
+    xHeartbeatGroup = xEventGroupCreate();      /* 心跳打卡板 */
+    xStatusMutex    = xSemaphoreCreateMutex();  /* 快照锁 */
+
+    if (xSensorQueue == NULL || xCommandQueue == NULL || xAsyncQueue == NULL ||
+        xUartLineQueue == NULL || xHeartbeatGroup == NULL || xStatusMutex == NULL) {
+        printf("[FATAL] create IPC objects failed\r\n");
+        for (;;) {
+            vTaskDelay(pdMS_TO_TICKS(1000U));
+        }
+    }
+
+    /* 3. 创建 5 个常驻业务任务（本任务优先级最高，建完前不会被抢占，消除竞态） */
+    control_task_init();
+    sensor_tasks_init();
+    diag_task_init();
+    cli_task_init();
+    ui_lcd_task_init();
+
+    printf("[INIT] all tasks started, deleting app_init_task\r\n");
+
+    /* 4. 一次性使命完成，删除自身并由空闲任务回收栈内存 */
+    vTaskDelete(NULL);
 }
 
 void sys_ui_start(void)
 {
-    param_store_init();
-    sensors_act_init();
-    motor_can_init();
-    control_task_init();
-    sensor_tasks_init(NULL);
-    diag_task_init();
-    cli_task_init();
-    ui_lcd_task_init();
+    BaseType_t ret = xTaskCreate(app_init_task, "app_init",
+                                 INIT_TASK_STACK, NULL, INIT_TASK_PRIO, NULL);
+    if (ret != pdPASS) {
+        printf("[FATAL] create app_init_task failed\r\n");
+    }
 }
