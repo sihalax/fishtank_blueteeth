@@ -1,11 +1,20 @@
 #ifndef BSP_TDS_H
 #define BSP_TDS_H
 
-#include "sensors_act_if.h"
+#include <stdint.h>
+#include <stdbool.h>
 
-/*
- * [成员 B 负责] 模拟 TDS 水质采集驱动（ADC1 / PA5 + DMA2 均值滤波 + 25°C 温度补偿）。
- */
+#define BSP_TDS_SAMPLE_COUNT 32U
+
+/* Samples are a 32-point snapshot from a 12-bit ADC. Pass 25 C if the
+ * temperature is unavailable, and use a calibration factor of 1 before
+ * calibration. Returns NAN for invalid inputs. */
+float bsp_tds_calculate_ppm(const uint16_t samples[BSP_TDS_SAMPLE_COUNT],
+                            float temperature_c, float calibration_factor);
+
 void bsp_tds_init(void);
 
-#endif /* BSP_TDS_H */
+/* Mean of the most recent DMA batch before filtering, for wiring diagnostics. */
+bool bsp_tds_last_adc(uint16_t *out_counts);
+
+#endif

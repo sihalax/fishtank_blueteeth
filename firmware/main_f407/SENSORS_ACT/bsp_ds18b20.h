@@ -1,11 +1,15 @@
 #ifndef BSP_DS18B20_H
 #define BSP_DS18B20_H
 
-#include "sensors_act_if.h"
+#include <stdbool.h>
+#include <stdint.h>
 
-/*
- * [成员 B 负责] DS18B20 1-Wire 防水温度传感器驱动（含临界区时序保护与 CRC8 校验）。
- */
+#define BSP_DS18B20_SCRATCHPAD_SIZE 9U
+
+/* Call after a 12-bit conversion completes. On failure, out_c is unchanged. */
+bool bsp_ds18b20_decode_temperature(
+    const uint8_t scratchpad[BSP_DS18B20_SCRATCHPAD_SIZE], float *out_c);
+
 void bsp_ds18b20_init(void);
 
-#endif /* BSP_DS18B20_H */
+#endif
