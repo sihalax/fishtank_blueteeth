@@ -6,6 +6,7 @@
 
 #include "core/app_err.h"
 #include "core/sensor_events.h"
+#include "sys_event_if.h"
 
 /*
  * 鱼缸核心控制有限状态机（参考 GustavoPellanda/IOT_Fish_Tank 重写为平台无关纯 C）。
@@ -13,13 +14,17 @@
  */
 
 typedef enum {
-    SYSTEM_STATE_IDLE,
-    SYSTEM_STATE_FILLING,
-    SYSTEM_STATE_DRAINING,
-    SYSTEM_STATE_HEATING,
-    SYSTEM_STATE_MANUAL,
-    SYSTEM_STATE_ERROR
-} system_state_t;
+    SYSTEM_STATE_IDLE,       //待机
+    SYSTEM_STATE_FILLING,    //补水
+    SYSTEM_STATE_DRAINING,   //排水
+    SYSTEM_STATE_HEATING,    //加热
+    SYSTEM_STATE_MANUAL,     //手动
+    SYSTEM_STATE_ERROR,      //故障
+    SYSTEM_STATE_WATER_CHANGE,  // ← 新加换水
+    SYSTEM_STATE_FEEDING,       // ← 新加喂食
+    SYSTEM_STATE_MAINTENANCE    // ← 新加维修
+} system_state_t; 
+
 
 typedef enum {
     MANUAL_PUMP_OFF,
@@ -28,15 +33,23 @@ typedef enum {
 } manual_pump_state_t;
 
 typedef enum {
+    WATER_CHANGE_PHASE_DRAIN,
+    WATER_CHANGE_PHASE_FILL
+} water_change_phase_t;
+
+typedef enum {
     CONTROL_COMMAND_SET_MANUAL_MODE,
     CONTROL_COMMAND_SET_PUMP_STATE,
-    CONTROL_COMMAND_ACK_FAULT
+    CONTROL_COMMAND_ACK_FAULT,
+    CONTROL_COMMAND_SET_MAINTENANCE_MODE,
+    CONTROL_COMMAND_START_FEEDING
 } control_command_type_t;
 
 typedef struct {
-    control_command_type_t type; /* 请求类型：切换手动模式 / 控制水泵 / 故障确认 */
+    control_command_type_t type; /* 请求类型：切换手动模式 / 控制水泵 / 故障确认 / 喂食 */
     manual_pump_state_t pump;    /* 仅当设置手动水泵时有效 */
     bool enabled;                /* 目标开关状态 */
+    uint16_t volume_tenth_ml;    /* 投加量（0.1mL），仅 START_FEEDING 有效 */
 } control_command_t;
 
 typedef enum {
@@ -56,13 +69,30 @@ typedef struct {
     float temperature_c;              /* 最近一次有效水温（°C） */
     float level_cm;                   /* 最近一次有效液位距离（cm） */
     int luminosity_raw;               /* 最近一次有效光照 ADC 值 */
+
     bool temperature_received;        /* 是否至少收到过一次水温事件 */
     bool level_received;              /* 是否至少收到过一次液位事件 */
     bool luminosity_received;         /* 是否至少收到过一次光照事件 */
+
     bool temperature_valid;           /* 最近一次水温事件是否有效 */
     bool level_valid;                 /* 最近一次液位事件是否有效 */
     bool luminosity_valid;            /* 最近一次光照事件是否有效 */
+    float tds_ppm;                    /* 最近一次有效 TDS 浓度（ppm） */
+    bool leak;                        /* 最近一次漏水检测结果 */
+    bool float_low;                   /* 最近一次浮球低水位结果 */
+
+    bool tds_received;                /* 是否至少收到过一次 TDS 事件 */
+    bool leak_received;               /* 是否至少收到过一次漏水事件 */
+    bool float_low_received;          /* 是否至少收到过一次浮球事件 */
+    bool tds_valid;                   /* 最近一次 TDS 读数有效性 */
+    bool leak_valid;                  /* 最近一次漏水读数有效性 */
+    bool float_low_valid;             /* 最近一次浮球读数有效性 */
     bool actuator_fault;              /* 执行器故障标志，待成功关断后清除 */
+    uint16_t feeding_volume_tenth_ml; /* 当前喂食投加量（0.1mL） */
+    water_change_phase_t water_change_phase; /* 换水当前阶段：先排水后补水 */
+    bool pump_dry_run;                /* 循环泵干转故障标志（A 异步上报） */
+    bool module_offline;              /* 扩展节点离线标志（A 异步上报） */
+    bool leak_latched;                /* 漏水锁存标志，需探针干燥并人工确认后清除 */
     uint32_t operation_started_ms;    /* 当前受监督操作的起始时间戳（ms） */
     bool operation_timed_out;         /* 操作超时锁存标志，需初始化或人工确认清除 */
     manual_pump_state_t manual_pump;  /* MANUAL 模式下当前请求的水泵 */
@@ -83,10 +113,16 @@ app_err_t state_machine_process_sensor_event(
     const sensor_event_t *event
 );
 
-/* 校验并执行控制命令（模式切换、手动水泵、故障确认） */
+/* 校验并执行控制命令（模式切换、手动水泵、故障确认、喂食） */
 app_err_t state_machine_process_command(
     state_machine_t *machine,
     const control_command_t *command
+);
+
+/* 处理成员A 异步上报事件（投加完成/故障、干转、节点离线等） */
+app_err_t state_machine_process_async_event(
+    state_machine_t *machine,
+    sys_async_event_t event
 );
 
 /* 当存在执行器关断失败时，重试关闭全部输出 */
