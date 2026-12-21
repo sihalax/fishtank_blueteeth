@@ -324,10 +324,7 @@ docs/                    # 文档（我负责维护 c.md）
 
 ### 3.5 对其他成员的新增要求（待三人同步）
 
-1. **串口接收缺口（重要，采用回调注册解耦）**：`bsp_uart.c` 目前只有发送（printf 重定向），接收空白。CLI 已写好解析，需组员补 **USART1 接收（中断 RXNE 或 DMA+IDLE）**，并在 `bsp_uart.h/.c` 提供回调注册接口（避免 BSP 反向依赖应用层，也无需改动冻结接口 `IF/sys_event_if.h`）：
-   - `typedef void (*uart_line_cb_t)(const char *line);`
-   - `void bsp_uart_set_line_callback(uart_line_cb_t cb);`
-   - 串口攒满一行（去掉 `\r`/`\n`、以 `\0` 结尾）后调用已注册的回调；成员 C 在 `cli_task_init()` 中把内部函数 `cli_uart_line_cb` 注册进去（ISR 中调用安全）。
+1. **串口接收与蓝牙透传（已补齐 ✅）**：`BSP/bsp_uart.h/.c` 已补齐 `USART1` RXNE 中断攒行 + `bsp_uart_set_line_callback()` 回调注册（NVIC 抢占优先级 `6 ≥ 5`），`cli_task_init()` 已注册 `cli_uart_line_cb`；演示接蓝牙透传模块时拔掉霸天虎 `J80/J81` 跳帽即可。
 2. **`wave <lpm>` 语义待定**：暂为占位（`wave: TODO`），造浪/恒流语义待团队讨论后实现。
 
 ---

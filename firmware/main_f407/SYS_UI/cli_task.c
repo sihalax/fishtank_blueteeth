@@ -3,6 +3,7 @@
 
 #include "cli_task.h"
 
+#include "bsp_uart.h"
 #include "control_task.h"
 #include "motor_can_if.h"
 #include "param_store.h"
@@ -244,10 +245,8 @@ static void cli_task(void *pvParameters)
 
 void cli_task_init(void)
 {
-    /* TODO 合流后 BSP 补齐 bsp_uart_set_line_callback 时取消注释：
-     * bsp_uart_set_line_callback(cli_uart_line_cb);
-     */
-    (void)cli_uart_line_cb;
+    /* 注册串口行接收回调到 BSP 层（USB CH340 与蓝牙透传模块均可直接触发） */
+    bsp_uart_set_line_callback(cli_uart_line_cb);
 
     BaseType_t ret = xTaskCreate(cli_task, "cli",
                                  CLI_TASK_STACK, NULL, CLI_TASK_PRIO,

@@ -94,6 +94,7 @@ static void publish_snapshot(void)
     g_snapshot.temperature_c           = g_machine.temperature_c;
     g_snapshot.level_cm                = g_machine.level_cm;
     g_snapshot.tds_ppm                 = g_machine.tds_ppm;
+    g_snapshot.tds_high_ppm            = g_machine.thresholds.tds_high_ppm;
     g_snapshot.leak                    = g_machine.leak;
     g_snapshot.leak_latched            = g_machine.leak_latched;
     g_snapshot.float_low               = g_machine.float_low;
