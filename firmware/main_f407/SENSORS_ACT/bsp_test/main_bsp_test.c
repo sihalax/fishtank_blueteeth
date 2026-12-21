@@ -4,6 +4,7 @@
 #include "bsp_dwt.h"
 #include "bsp_tds.h"
 #include "bsp_board_b.h"
+#include "bsp_safety_io.h"
 #include "sensors_act_if.h"
 #include "stm32f4xx_usart.h"
 
@@ -33,12 +34,38 @@ static void actuator_test_stop(void)
     (void)actuator_set_heater(false);
 }
 
-static void actuator_test_poll(void)
+static void actuator_test_poll(bool have_temperature, float temp_c, bool wet, bool low)
 {
     static bool pulse_active;
     static uint32_t pulse_started;
+    static uint32_t pulse_duration_us;
+    static uint16_t active_command;
+    const char *heater_block_reason = NULL;
 
-    if (pulse_active && bsp_dwt_elapsed_us(pulse_started, 1000000U))
+    if (low || bsp_safety_raw_low())
+    {
+        heater_block_reason = "low water";
+    }
+    else if (wet)
+    {
+        heater_block_reason = "leak detected";
+    }
+    else if (!have_temperature)
+    {
+        heater_block_reason = "temperature unavailable";
+    }
+    else if (temp_c >= 35.0f)
+    {
+        heater_block_reason = "temperature limit 35C";
+    }
+
+    if (pulse_active && active_command == 'H' && heater_block_reason != NULL)
+    {
+        actuator_test_stop();
+        pulse_active = false;
+        printf("Heater stopped: %s\r\n", heater_block_reason);
+    }
+    else if (pulse_active && bsp_dwt_elapsed_us(pulse_started, pulse_duration_us))
     {
         actuator_test_stop();
         pulse_active = false;
@@ -66,7 +93,15 @@ static void actuator_test_poll(void)
         }
         else if (command == 'H')
         {
-            result = actuator_set_heater(true);
+            if (heater_block_reason != NULL)
+            {
+                result = APP_ERR_INVALID_STATE;
+                printf("Heater blocked: %s\r\n", heater_block_reason);
+            }
+            else
+            {
+                result = actuator_set_heater(true);
+            }
         }
         else
         {
@@ -74,7 +109,10 @@ static void actuator_test_poll(void)
         }
         if (result == APP_OK && command != 'X')
         {
+            /* The 20 s duration fits within a 32-bit DWT cycle interval at 168 MHz. */
+            pulse_duration_us = command == 'H' ? 20000000U : 10000000U;
             pulse_started = bsp_dwt_now();
+            active_command = command;
             pulse_active = true;
         }
         printf("cmd=%c status=%d fill=%u drain=%u heater=%u\r\n",
@@ -145,7 +183,7 @@ int main(void)
     printed_at = bsp_dwt_now();
 
 #if defined(BSP_B_ACTUATOR_TEST_ENABLED) && BSP_B_ACTUATOR_TEST_ENABLED
-    trace("BENCH ONLY: F=fill D=drain H=heater X=all off (1 second pulses)\r\n");
+    trace("BENCH ONLY: F=fill 10s D=drain 10s H=heater 20s X=all off\r\n");
 #endif
     for (;;)
     {
@@ -181,7 +219,7 @@ int main(void)
         wet = sensor_is_leaking();
         low = sensor_is_float_low();
 #if defined(BSP_B_ACTUATOR_TEST_ENABLED) && BSP_B_ACTUATOR_TEST_ENABLED
-        actuator_test_poll();
+        actuator_test_poll(have_temperature, temp_c, wet, low);
 #endif
 
         if (bsp_dwt_elapsed_us(printed_at, 1000000U))
@@ -202,6 +240,12 @@ int main(void)
             printf(" buzz_odr=%u buzz_idr=%u",
                    (unsigned int)GPIO_ReadOutputDataBit(GPIOG, GPIO_Pin_7),
                    (unsigned int)GPIO_ReadInputDataBit(GPIOG, GPIO_Pin_7));
+#if defined(BSP_B_ACTUATOR_TEST_ENABLED) && BSP_B_ACTUATOR_TEST_ENABLED
+            printf(" fill=%u drain=%u heater=%u",
+                   (unsigned int)GPIO_ReadInputDataBit(GPIOA, GPIO_Pin_4),
+                   (unsigned int)GPIO_ReadInputDataBit(GPIOA, GPIO_Pin_6),
+                   (unsigned int)GPIO_ReadInputDataBit(GPIOE, GPIO_Pin_4));
+#endif
             trace("\r\n");
         }
         bsp_delay_us(10000U);
