@@ -342,7 +342,7 @@ static void handle_idle_state(state_machine_t *machine)
         return;
     }
 
-    if (machine->temperature_c < TEMPERATURE_LOW_C) {
+    if (machine->temperature_c < TEMPERATURE_LOW_C && !machine->float_low) {
         set_state(machine, SYSTEM_STATE_HEATING, "temperature below low threshold");
         return;
     }
@@ -389,9 +389,11 @@ static void handle_heating_state(state_machine_t *machine)
         return;
     }
 
-    /* 距离大于 25 cm 说明水位过低，立即停机防干烧 */
-    if (machine->level_cm > LEVEL_EMPTY_DISTANCE_CM) {
-        set_state(machine, SYSTEM_STATE_IDLE, "water level too low for heating");
+    /* 超声波低水位或浮球开关触发低水位，立即停机防干烧（软硬双保险） */
+    if (machine->level_cm > LEVEL_EMPTY_DISTANCE_CM || machine->float_low) {
+        set_state(machine, SYSTEM_STATE_IDLE,
+                  machine->float_low ? "float switch low, stop heating"
+                                     : "water level too low for heating");
         return;
     }
 
@@ -422,6 +424,11 @@ static void handle_manual_state(state_machine_t *machine)
 
 static void handle_error_state(state_machine_t *machine)
 {
+    if (machine->leak_latched) {
+        APP_LOG("[STATE] Staying in ERROR | water leak latched, requires dry probe and ack\n");
+        return;
+    }
+
     if (machine->operation_timed_out) {
         APP_LOG("[STATE] Staying in ERROR | operation timeout requires ack or restart\n");
         return;
@@ -549,6 +556,7 @@ app_err_t state_machine_init(state_machine_t *machine, const state_machine_port_
     machine->water_change_phase = WATER_CHANGE_PHASE_DRAIN;
     machine->pump_dry_run = false;
     machine->module_offline = false;
+    machine->leak_latched = false;
     machine->actuator_fault = false;
     machine->operation_started_ms = 0U;
     machine->operation_timed_out = false;
@@ -572,6 +580,12 @@ app_err_t state_machine_process_sensor_event(state_machine_t *machine, const sen
     APP_LOG("[STATE] Processing sensor event | type=%d current_state=%s\n",
             (int)event->type, state_machine_state_to_string(machine->state));
     update_sensor_context(machine, event);
+
+    /* 漏水最高优先级：任意状态检测到漏水，立即锁存并切入 ERROR 全关输出 */
+    if (machine->leak) {
+        machine->leak_latched = true;
+        set_state(machine, SYSTEM_STATE_ERROR, "water leak detected");
+    }
 
     if (machine->actuator_fault) {
         return state_machine_retry_shutdown(machine);
@@ -679,19 +693,22 @@ app_err_t state_machine_process_command(state_machine_t *machine, const control_
 
     /* 故障确认命令必须在拦截 ERROR 状态的守卫之前处理 */
     if (command->type == CONTROL_COMMAND_ACK_FAULT) {
-        if (machine->actuator_fault) {
+        if (machine->actuator_fault || machine->leak) {
             return APP_ERR_INVALID_STATE;
         }
-        if (machine->state == SYSTEM_STATE_ERROR && machine->operation_timed_out) {
+        if (machine->state == SYSTEM_STATE_ERROR &&
+            (machine->operation_timed_out || machine->leak_latched)) {
             machine->operation_timed_out = false;
             machine->operation_started_ms = 0U;
+            machine->leak_latched = false;
             handle_error_state(machine);
             return apply_state_outputs(machine);
         }
         return APP_ERR_INVALID_STATE;
     }
 
-    if (machine->actuator_fault || machine->operation_timed_out || machine->state == SYSTEM_STATE_ERROR) {
+    if (machine->actuator_fault || machine->operation_timed_out ||
+        machine->leak_latched || machine->state == SYSTEM_STATE_ERROR) {
         return APP_ERR_INVALID_STATE;
     }
 

@@ -74,7 +74,8 @@ typedef struct {
     float                temperature_c;           /* 最近一次水温（°C） */
     float                level_cm;                /* 最近一次液面距离（cm，越大水位越低） */
     float                tds_ppm;                 /* 最近一次 TDS 浓度（ppm） */
-    bool                 leak;                    /* 是否漏水 */
+    bool                 leak;                    /* 是否漏水（实时值） */
+    bool                 leak_latched;            /* 漏水锁存（需探针干燥 + ack 解锁） */
     bool                 float_low;               /* 浮球是否触发低水位 */
     bool                 fill_enabled;            /* 进水泵当前是否开着 */
     bool                 drain_enabled;           /* 排水泵当前是否开着 */

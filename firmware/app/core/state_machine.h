@@ -92,6 +92,7 @@ typedef struct {
     water_change_phase_t water_change_phase; /* 换水当前阶段：先排水后补水 */
     bool pump_dry_run;                /* 循环泵干转故障标志（A 异步上报） */
     bool module_offline;              /* 扩展节点离线标志（A 异步上报） */
+    bool leak_latched;                /* 漏水锁存标志，需探针干燥并人工确认后清除 */
     uint32_t operation_started_ms;    /* 当前受监督操作的起始时间戳（ms） */
     bool operation_timed_out;         /* 操作超时锁存标志，需初始化或人工确认清除 */
     manual_pump_state_t manual_pump;  /* MANUAL 模式下当前请求的水泵 */

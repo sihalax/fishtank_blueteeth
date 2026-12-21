@@ -54,6 +54,26 @@ static app_err_t send_tds(float ppm, bool valid)
     return state_machine_process_sensor_event(&machine, &event);
 }
 
+static app_err_t send_leak(bool leak)
+{
+    sensor_event_t event = {
+        .type = SENSOR_EVENT_LEAK,
+        .valid = true,
+        .value.leak = leak
+    };
+    return state_machine_process_sensor_event(&machine, &event);
+}
+
+static app_err_t send_float_low(bool float_low)
+{
+    sensor_event_t event = {
+        .type = SENSOR_EVENT_FLOAT_LOW,
+        .valid = true,
+        .value.float_low = float_low
+    };
+    return state_machine_process_sensor_event(&machine, &event);
+}
+
 static void assert_state_and_outputs(system_state_t state, bool fill, bool drain, bool heater)
 {
     const fake_port_state_t *outputs = fake_port_get_state();
@@ -1355,6 +1375,66 @@ static void test_feeding_rejected_when_module_offline(void)
     assert_state_and_outputs(SYSTEM_STATE_IDLE, false, false, false);
 }
 
+/* 漏水锁存与浮球低水位软件联锁测试 */
+static void test_leak_stops_outputs_and_latches_error(void)
+{
+    start_heating();
+    assert_state_and_outputs(SYSTEM_STATE_HEATING, false, false, true);
+
+    TEST_ASSERT_EQUAL(APP_OK, send_leak(true));
+    assert_state_and_outputs(SYSTEM_STATE_ERROR, false, false, false);
+    TEST_ASSERT_TRUE(machine.leak_latched);
+}
+
+static void test_leak_latch_persists_after_probe_dries(void)
+{
+    start_heating();
+    TEST_ASSERT_EQUAL(APP_OK, send_leak(true));
+    TEST_ASSERT_EQUAL(APP_OK, send_leak(false));
+    assert_state_and_outputs(SYSTEM_STATE_ERROR, false, false, false);
+    TEST_ASSERT_TRUE(machine.leak_latched);
+}
+
+static void test_leak_ack_rejected_while_still_leaking(void)
+{
+    start_heating();
+    TEST_ASSERT_EQUAL(APP_OK, send_leak(true));
+    TEST_ASSERT_EQUAL(APP_ERR_INVALID_STATE, send_ack_fault());
+    assert_state_and_outputs(SYSTEM_STATE_ERROR, false, false, false);
+    TEST_ASSERT_TRUE(machine.leak_latched);
+}
+
+static void test_leak_ack_returns_idle_after_probe_dries(void)
+{
+    start_heating();
+    TEST_ASSERT_EQUAL(APP_OK, send_leak(true));
+    TEST_ASSERT_EQUAL(APP_OK, send_leak(false));
+    TEST_ASSERT_EQUAL(APP_OK, send_ack_fault());
+    assert_state_and_outputs(SYSTEM_STATE_IDLE, false, false, false);
+    TEST_ASSERT_FALSE(machine.leak_latched);
+}
+
+static void test_float_low_interrupts_heating(void)
+{
+    start_heating();
+    assert_state_and_outputs(SYSTEM_STATE_HEATING, false, false, true);
+
+    TEST_ASSERT_EQUAL(APP_OK, send_float_low(true));
+    assert_state_and_outputs(SYSTEM_STATE_IDLE, false, false, false);
+}
+
+static void test_float_low_blocks_heating_but_allows_filling(void)
+{
+    TEST_ASSERT_EQUAL(APP_OK, send_level(14.0f, true));
+    TEST_ASSERT_EQUAL(APP_OK, send_float_low(true));
+    TEST_ASSERT_EQUAL(APP_OK, send_temperature(22.0f, true));
+    assert_state_and_outputs(SYSTEM_STATE_IDLE, false, false, false);
+
+    /* 水位低于空缸阈值时仍允许补水 */
+    TEST_ASSERT_EQUAL(APP_OK, send_level(26.0f, true));
+    assert_state_and_outputs(SYSTEM_STATE_FILLING, true, false, false);
+}
+
 void register_state_machine_tests(void)
 {
     RUN_TEST(test_initialization_disables_actuators);
@@ -1439,4 +1519,10 @@ void register_state_machine_tests(void)
     RUN_TEST(test_can_module_offline_returns_idle);
     RUN_TEST(test_can_module_online_clears_flag);
     RUN_TEST(test_feeding_rejected_when_module_offline);
+    RUN_TEST(test_leak_stops_outputs_and_latches_error);
+    RUN_TEST(test_leak_latch_persists_after_probe_dries);
+    RUN_TEST(test_leak_ack_rejected_while_still_leaking);
+    RUN_TEST(test_leak_ack_returns_idle_after_probe_dries);
+    RUN_TEST(test_float_low_interrupts_heating);
+    RUN_TEST(test_float_low_blocks_heating_but_allows_filling);
 }

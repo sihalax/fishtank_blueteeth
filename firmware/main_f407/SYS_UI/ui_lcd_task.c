@@ -133,7 +133,7 @@ static bool build_alarm_text(const status_snapshot_t *s, char *out, size_t out_s
     bool   has_alarm = false;
 
     out[0] = '\0';
-    if (s->leak) {
+    if (s->leak || s->leak_latched) {
         pos += (size_t)snprintf(out + pos, out_size - pos, "LEAK ");
         has_alarm = true;
     }
