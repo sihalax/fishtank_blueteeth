@@ -189,7 +189,7 @@ docs/                    # 文档（我负责维护 c.md）
 **验收结果**：
 
 - 环境：PC + Unity + `fake_port`（假硬件 / 假时钟）+ gcc `-std=c99 -Wall -Wextra -Werror`
-- 结果：**93 Tests 0 Failures 0 Ignored**
+- 结果：**96 Tests 0 Failures 0 Ignored**
 - 覆盖：自动滞回 / 安全联锁 / 执行器互斥 / 超时回绕 / 故障确认 / 3 新状态 / 4 类异步故障
 
 **关键设计决策（报告"为什么"素材）**：
@@ -319,7 +319,7 @@ docs/                    # 文档（我负责维护 c.md）
 - 内容：
   1. **BSP 软件模拟 I2C（`BSP/si2c.h/.c`）**：`PB8(SCL)` / `PB9(SDA)` 开漏上拉（全程不切方向），`DWT->CYCCNT` 5µs 可调延时（不关中断、不清零计数器）；提供五件套 + 通用 8 位地址读写；
   2. **AT24C02 存储（`param_store.c`）**：零寄存器，调用 `si2c.h` 逐字节写入（每字节 `vTaskDelay(6ms)` 让出 CPU，避开 8 字节跨页回绕）；`CRC16-MODBUS`（对 `offsetof(..., crc16)` 有效载荷计算）+ 物理范围检查，损坏/空片自动回退默认值；
-  3. **CLI `set` 接通（`cli_task.c`）**：支持 `set show / tds / temp / flow`，实时写入 AT24C02。
+  3. **CLI `set` 接通（`cli_task.c`）**：支持 `set show / tds / temp / level <full> <tgt> <empty> / flow`，实时写入 AT24C02 并通过 `CONTROL_COMMAND_SET_THRESHOLDS` 热更新状态机（开机自动加载，手动/换水界限自动按 `full+1 / empty-1` 联动）。
   4. **合流提醒**：Keil 工程 `FishTank.uvprojx` 的 `BSP` 组需新增 `si2c.c`。
 
 ### 3.5 对其他成员的新增要求（待三人同步）

@@ -42,14 +42,26 @@ typedef enum {
     CONTROL_COMMAND_SET_PUMP_STATE,
     CONTROL_COMMAND_ACK_FAULT,
     CONTROL_COMMAND_SET_MAINTENANCE_MODE,
-    CONTROL_COMMAND_START_FEEDING
+    CONTROL_COMMAND_START_FEEDING,
+    CONTROL_COMMAND_SET_THRESHOLDS
 } control_command_type_t;
 
+/* 运行时可配置控制阈值（支持串口动态调整与 AT24C02 掉电保存） */
 typedef struct {
-    control_command_type_t type; /* 请求类型：切换手动模式 / 控制水泵 / 故障确认 / 喂食 */
+    float level_full_cm;    /* 自动满缸距离（cm，越小水越深；手动上限自动取 +1cm） */
+    float level_target_cm;  /* 自动补/排水目标距离（cm） */
+    float level_empty_cm;   /* 自动空缸距离（cm，越大水越浅；手动/换水下限自动取 -1cm） */
+    float temp_low_c;       /* 触发加热低温阈值（°C） */
+    float temp_target_c;    /* 停止加热目标温度（°C） */
+    float tds_high_ppm;     /* 触发换水 TDS 阈值（ppm） */
+} state_machine_thresholds_t;
+
+typedef struct {
+    control_command_type_t type; /* 请求类型：模式切换 / 控泵 / 消警 / 喂食 / 更新阈值 */
     manual_pump_state_t pump;    /* 仅当设置手动水泵时有效 */
     bool enabled;                /* 目标开关状态 */
     uint16_t volume_tenth_ml;    /* 投加量（0.1mL），仅 START_FEEDING 有效 */
+    state_machine_thresholds_t thresholds; /* 仅 SET_THRESHOLDS 有效 */
 } control_command_t;
 
 typedef enum {
@@ -99,6 +111,7 @@ typedef struct {
     bool fill_enabled;                /* 最近一次成功下发的进水泵状态 */
     bool drain_enabled;               /* 最近一次成功下发的排水泵状态 */
     bool heater_enabled;              /* 最近一次成功下发的加热器状态 */
+    state_machine_thresholds_t thresholds; /* 当前生效的液位/温度/TDS 阈值 */
 } state_machine_t;
 
 /* 初始化状态机上下文并关闭全部执行器输出 */
@@ -134,6 +147,12 @@ app_err_t state_machine_retry_shutdown(
 app_err_t state_machine_check_operation_timeout(
     state_machine_t *machine,
     uint32_t now_ms
+);
+
+/* 更新运行时液位/温度/TDS 阈值（带边界合法性校验，非法值直接拒绝） */
+app_err_t state_machine_set_thresholds(
+    state_machine_t *machine,
+    const state_machine_thresholds_t *thresholds
 );
 
 /* 获取状态枚举对应的可读文本 */

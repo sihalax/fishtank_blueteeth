@@ -1435,6 +1435,75 @@ static void test_float_low_blocks_heating_but_allows_filling(void)
     assert_state_and_outputs(SYSTEM_STATE_FILLING, true, false, false);
 }
 
+/* 运行时自定义液位/温度/TDS 阈值测试（适配不同尺寸鱼缸） */
+static void test_custom_level_thresholds_drive_auto_control(void)
+{
+    control_command_t cmd = {
+        .type = CONTROL_COMMAND_SET_THRESHOLDS,
+        .thresholds = {
+            .level_full_cm = 6.0f,
+            .level_target_cm = 12.0f,
+            .level_empty_cm = 20.0f,
+            .temp_low_c = 24.0f,
+            .temp_target_c = 26.0f,
+            .tds_high_ppm = 400.0f
+        }
+    };
+    TEST_ASSERT_EQUAL(APP_OK, state_machine_process_command(&machine, &cmd));
+    TEST_ASSERT_EQUAL(APP_OK, send_temperature(27.0f, true));
+
+    /* 新空缸线 20cm：20.5cm 触发补水，到 12cm 停 */
+    TEST_ASSERT_EQUAL(APP_OK, send_level(20.5f, true));
+    assert_state_and_outputs(SYSTEM_STATE_FILLING, true, false, false);
+    TEST_ASSERT_EQUAL(APP_OK, send_level(12.0f, true));
+    assert_state_and_outputs(SYSTEM_STATE_IDLE, false, false, false);
+
+    /* 新满缸线 6cm：5.5cm 触发排水，到 12cm 停 */
+    TEST_ASSERT_EQUAL(APP_OK, send_level(5.5f, true));
+    assert_state_and_outputs(SYSTEM_STATE_DRAINING, false, true, false);
+    TEST_ASSERT_EQUAL(APP_OK, send_level(12.0f, true));
+    assert_state_and_outputs(SYSTEM_STATE_IDLE, false, false, false);
+}
+
+static void test_custom_level_thresholds_update_manual_bounds(void)
+{
+    state_machine_thresholds_t th = {
+        .level_full_cm = 6.0f,
+        .level_target_cm = 12.0f,
+        .level_empty_cm = 20.0f,
+        .temp_low_c = 24.0f,
+        .temp_target_c = 26.0f,
+        .tds_high_ppm = 400.0f
+    };
+    TEST_ASSERT_EQUAL(APP_OK, state_machine_set_thresholds(&machine, &th));
+    TEST_ASSERT_EQUAL(APP_OK, send_level(12.0f, true));
+    TEST_ASSERT_EQUAL(APP_OK, send_temperature(27.0f, true));
+    TEST_ASSERT_EQUAL(APP_OK, set_manual_mode(true));
+
+    /* 手动上限自动联动为 6+1=7cm，下限为 20-1=19cm */
+    TEST_ASSERT_EQUAL(APP_OK, set_manual_pump(MANUAL_PUMP_FILL, true));
+    TEST_ASSERT_EQUAL(APP_OK, send_level(7.0f, true));
+    assert_state_and_outputs(SYSTEM_STATE_MANUAL, false, false, false);
+
+    TEST_ASSERT_EQUAL(APP_OK, set_manual_pump(MANUAL_PUMP_DRAIN, true));
+    TEST_ASSERT_EQUAL(APP_OK, send_level(19.0f, true));
+    assert_state_and_outputs(SYSTEM_STATE_MANUAL, false, false, false);
+}
+
+static void test_invalid_thresholds_are_rejected(void)
+{
+    /* 小于 3cm 盲区、顺序倒挂、或手动区间过窄（empty-full <= 2cm）均拒绝，原默认值保持不变 */
+    state_machine_thresholds_t bad_blind  = {2.0f, 12.0f, 20.0f, 24.0f, 26.0f, 400.0f};
+    state_machine_thresholds_t bad_order  = {10.0f, 9.0f, 20.0f, 24.0f, 26.0f, 400.0f};
+    state_machine_thresholds_t bad_narrow = {10.0f, 11.0f, 12.0f, 24.0f, 26.0f, 400.0f};
+
+    TEST_ASSERT_EQUAL(APP_ERR_INVALID_ARG, state_machine_set_thresholds(&machine, &bad_blind));
+    TEST_ASSERT_EQUAL(APP_ERR_INVALID_ARG, state_machine_set_thresholds(&machine, &bad_order));
+    TEST_ASSERT_EQUAL(APP_ERR_INVALID_ARG, state_machine_set_thresholds(&machine, &bad_narrow));
+    TEST_ASSERT_FLOAT_WITHIN(0.01f, 8.0f, machine.thresholds.level_full_cm);
+    TEST_ASSERT_FLOAT_WITHIN(0.01f, 25.0f, machine.thresholds.level_empty_cm);
+}
+
 void register_state_machine_tests(void)
 {
     RUN_TEST(test_initialization_disables_actuators);
@@ -1525,4 +1594,7 @@ void register_state_machine_tests(void)
     RUN_TEST(test_leak_ack_returns_idle_after_probe_dries);
     RUN_TEST(test_float_low_interrupts_heating);
     RUN_TEST(test_float_low_blocks_heating_but_allows_filling);
+    RUN_TEST(test_custom_level_thresholds_drive_auto_control);
+    RUN_TEST(test_custom_level_thresholds_update_manual_bounds);
+    RUN_TEST(test_invalid_thresholds_are_rejected);
 }

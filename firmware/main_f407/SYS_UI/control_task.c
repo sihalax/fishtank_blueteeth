@@ -185,8 +185,19 @@ static void control_task(void *pvParameters)
 
 void control_task_init(void)
 {
-    /* 先初始化状态机（内部会先把泵/加热全部关掉，保证上电安全），再创建控制任务 */
+    system_params_t            p;
+    state_machine_thresholds_t th;
+
+    /* 先初始化状态机（内部会先把泵/加热全部关掉，保证上电安全），再加载 EEPROM 阈值 */
     (void)state_machine_init(&g_machine, &g_port);
+    (void)param_store_load(&p);
+    th.level_full_cm   = p.level_full_cm;
+    th.level_target_cm = p.level_target_cm;
+    th.level_empty_cm  = p.level_empty_cm;
+    th.temp_low_c      = p.temp_low_c;
+    th.temp_target_c   = p.temp_target_c;
+    th.tds_high_ppm    = p.tds_change_ppm;
+    (void)state_machine_set_thresholds(&g_machine, &th);
 
     BaseType_t ret = xTaskCreate(control_task, "control",
                                  CONTROL_TASK_STACK, NULL, CONTROL_TASK_PRIO,
