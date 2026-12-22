@@ -4,6 +4,7 @@ Objects/
 Listings/
 *.uvguix.*
 DebugConfig/
+.vscode/
 *.bak
 *.dep
 *.crf

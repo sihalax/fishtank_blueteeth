@@ -19,7 +19,7 @@ cmake --build build/host
 ctest --test-dir build/host --output-on-failure
 ```
 
-> 注：若使用 TDM-GCC 且当前路径包含中文（`智能鱼缸`），需通过 8.3 短路径（如 `C:\Users\curry\Desktop\ANTIGR~1\BFBF~1`）调用 `cmake -S` / `-B`，否则旧版 TDM-GCC/mingw32-make 无法解析 UTF-8 中文目录名。
+> 注：克隆仓库时建议使用纯英文路径（如 `smart-fish-tank`）；若路径包含中文，旧版 TDM-GCC/mingw32-make 需通过 Windows 8.3 短路径调用 `cmake -S` / `-B`。
 
 ## 参考声明
 

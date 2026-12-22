@@ -1,0 +1,412 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>智能鱼缸智控终端 · F407 单板 USART1 版</title>
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <div class="bg-orb orb-1" aria-hidden="true"></div>
+  <div class="bg-orb orb-2" aria-hidden="true"></div>
+
+  <div class="app-shell">
+    <!-- 顶部控制台栏 -->
+    <header class="topbar glass">
+      <div class="brand">
+        <div class="brand-badge" aria-hidden="true">
+          <svg viewBox="0 0 32 32" width="22" height="22" fill="none">
+            <path d="M4 17c4-5 9-7 14-5 3.5 1.4 6 0 9-3-.7 5-3 8.5-7 10.5 2.5 1.5 4.2 3.2 5.5 5.5-4-.8-7-2.2-9-4.5-4 1.5-8.5.5-12.5-3.5z" fill="currentColor" opacity="0.9"/>
+            <circle cx="10.5" cy="15.5" r="1.4" fill="#06131f"/>
+          </svg>
+        </div>
+        <div>
+          <h1>智能鱼缸智控终端 <span class="tag-version">F407 单板 · USART1 串口版</span></h1>
+          <p class="subtitle">一键可视下发 · 收发物理分区 · 防 BOOT0 锁死串口 · PE5 本地蠕动泵 · 自动带 \r\n</p>
+        </div>
+      </div>
+
+      <div class="topbar-controls">
+        <div class="serial-group">
+          <span class="conn-dot" id="f407Dot"></span>
+          <span class="conn-label" id="f407StatusText">F407 未连接</span>
+          <select id="f407Baud" title="F407 USART1 波特率">
+            <option value="115200" selected>115200</option>
+            <option value="9600">9600</option>
+            <option value="230400">230400</option>
+            <option value="460800">460800</option>
+          </select>
+          <button id="btnConnectF407" class="btn btn-primary">连接 F407 串口</button>
+          <span class="pill pill-safe" title="打开串口后自动释放 DTR/RTS，防止野火 CH340 拉高 BOOT0 进黑屏 ISP">DTR/RTS 自动释放</span>
+        </div>
+
+        <div class="toolbar-actions">
+          <button id="btnQuickStatus" class="btn btn-ghost" title="发送 status">刷新状态</button>
+          <button id="btnQuickParam" class="btn btn-ghost" title="发送 set show">读取参数</button>
+          <button id="btnSoundToggle" class="btn btn-sound" title="开关按钮点击与状态提示音效">音效 开</button>
+          <button id="btnDemoMode" class="btn btn-accent-outline" title="无硬件也可预览全界面交互效果">演示模式</button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Web Serial 兼容性提示条（仅非安全上下文或不支持时显示） -->
+    <div id="compatBanner" class="compat-banner hidden"></div>
+
+    <!-- 实时遥测仪表盘卡片条 -->
+    <section class="telemetry-strip">
+      <article class="kpi-card">
+        <div class="kpi-head">
+          <span>系统状态 STATE</span>
+          <span id="badgeDry" class="mini-badge hidden">DRY</span>
+        </div>
+        <div id="kpiState" class="kpi-val state-unknown">--</div>
+        <div id="kpiSubState" class="kpi-sub">等待心跳/传感器数据</div>
+      </article>
+
+      <article class="kpi-card">
+        <div class="kpi-head">
+          <span>实时水温 TEMP</span>
+          <span id="badgeTempValid" class="mini-badge">未读</span>
+        </div>
+        <div id="kpiTemp" class="kpi-val">-- <small>°C</small></div>
+        <div class="kpi-sub">DS18B20 · PE3 (J5)</div>
+      </article>
+
+      <article class="kpi-card">
+        <div class="kpi-head">
+          <span>液位距离 LEVEL</span>
+          <span id="badgeLevelValid" class="mini-badge">未读</span>
+        </div>
+        <div id="kpiLevel" class="kpi-val">-- <small>cm</small></div>
+        <div class="kpi-sub">HC-SR04 · 越小水越满</div>
+      </article>
+
+      <article class="kpi-card">
+        <div class="kpi-head">
+          <span>水质电导 TDS</span>
+          <span id="badgeTdsValid" class="mini-badge">未读</span>
+        </div>
+        <div id="kpiTds" class="kpi-val">-- <small>ppm</small></div>
+        <div id="kpiTdsThresh" class="kpi-sub">换水阈值 400 ppm</div>
+      </article>
+
+      <article class="kpi-card">
+        <div class="kpi-head">
+          <span>PE5 蠕动泵 & 执行器</span>
+          <span id="badgeDoser" class="mini-badge badge-ok">READY</span>
+        </div>
+        <div id="kpiActuators" class="act-pills">
+          <span class="act-chip" id="actFill">进水 OFF</span>
+          <span class="act-chip" id="actDrain">排水 OFF</span>
+          <span class="act-chip" id="actHeat">加热 OFF</span>
+        </div>
+        <div id="kpiAlarms" class="kpi-sub">告警: LEAK=0 LOW=0 DRY=0</div>
+      </article>
+
+      <article class="kpi-card chart-card">
+        <div class="kpi-head">
+          <span>实时曲线（温度 / 液位 / TDS）</span>
+          <span id="kpiHeap" class="mini-badge">Heap --</span>
+        </div>
+        <canvas id="trendCanvas" width="320" height="62"></canvas>
+      </article>
+    </section>
+
+    <!-- 主工作区：左侧【发送区 TX】 / 右侧【接收区 RX】 -->
+    <main class="workspace">
+      <!-- ==================== 左侧：发送控制区 TX ==================== -->
+      <section class="pane pane-tx glass">
+        <div class="pane-header pane-header-tx">
+          <div class="pane-title">
+            <span class="dir-tag dir-tx">TX</span>
+            <h2>指令发送与控制区</h2>
+          </div>
+          <div class="pane-stats">
+            <span>已发 <strong id="txCount">0</strong> 条</span>
+            <span>·</span>
+            <span><strong id="txBytes">0</strong> B</span>
+          </div>
+        </div>
+
+        <!-- 功能选项卡 -->
+        <nav class="tabs" role="tablist">
+          <button class="tab active" data-tab="wave">造浪 & 循环泵</button>
+          <button class="tab" data-tab="feed">定量喂食投加</button>
+          <button class="tab" data-tab="mode">模式 & 执行器</button>
+          <button class="tab" data-tab="param">EEPROM 参数</button>
+          <button class="tab" data-tab="doser">PE5 蠕动泵标定</button>
+        </nav>
+
+        <div class="tab-body">
+          <!-- Tab 1: 造浪与循环泵 -->
+          <div class="tab-panel active" id="tab-wave">
+            <div class="panel-row">
+              <button class="btn btn-cyan" data-cmd="wave on">开启默认造浪 (0.7±0.3)</button>
+              <button class="btn btn-danger-soft" data-cmd="wave off">立即停泵 (wave off)</button>
+            </div>
+
+            <div class="control-box">
+              <div class="box-title">
+                <span>恒流闭环 PID（安全区间 0.40 ~ 1.00 L/min）</span>
+                <strong id="constSliderVal" class="accent-text">0.70 L/min</strong>
+              </div>
+              <div class="slider-row">
+                <input type="range" id="constSlider" min="0.40" max="1.00" step="0.05" value="0.70">
+                <button id="btnSendConst" class="btn btn-primary">下发恒流</button>
+              </div>
+              <div class="preset-chips">
+                <button class="chip" data-const="0.40">0.40</button>
+                <button class="chip" data-const="0.60">0.60</button>
+                <button class="chip" data-const="0.70">0.70</button>
+                <button class="chip" data-const="0.85">0.85</button>
+                <button class="chip" data-const="1.00">1.00 满速</button>
+              </div>
+            </div>
+
+            <div class="control-box">
+              <div class="box-title">
+                <span>自定义正弦造浪（干转线 0.30 L/min，波谷须 ≥ 0.40）</span>
+                <span id="waveValidation" class="valid-pill ok">合法 0.50 ~ 0.90 L/m</span>
+              </div>
+              <div class="wave-grid">
+                <label>
+                  <span>基准 base (L/m)</span>
+                  <input type="number" id="waveBase" min="0.40" max="1.00" step="0.05" value="0.70">
+                </label>
+                <label>
+                  <span>振幅 amp (L/m)</span>
+                  <input type="number" id="waveAmp" min="0.05" max="0.30" step="0.05" value="0.20">
+                </label>
+                <label>
+                  <span>周期 period (ms)</span>
+                  <input type="number" id="wavePeriod" min="1000" max="60000" step="500" value="4000">
+                </label>
+              </div>
+              <canvas id="wavePreviewCanvas" width="480" height="72"></canvas>
+              <div class="panel-row between">
+                <div class="preset-chips">
+                  <button class="chip wave-preset" data-base="0.70" data-amp="0.20" data-period="4000">0.7±0.2 / 4s</button>
+                  <button class="chip wave-preset" data-base="0.70" data-amp="0.30" data-period="6000">0.7±0.3 / 6s</button>
+                  <button class="chip wave-preset" data-base="0.65" data-amp="0.25" data-period="8000">0.65±0.25 / 8s</button>
+                </div>
+                <button id="btnSendWave" class="btn btn-cyan">下发造浪</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Tab 2: F407 本地定量喂食投加 -->
+          <div class="tab-panel" id="tab-feed">
+            <div class="control-box">
+              <div class="box-title">
+                <span>F407 本地 PE5 (TIM9_CH1) 定量喂食（暂停造浪→投加→自动恢复）</span>
+                <span id="feedDoserBadge" class="mini-badge badge-ok">本地直驱就绪</span>
+              </div>
+              <div class="panel-row wrap">
+                <button class="btn btn-cyan" data-cmd="feed 5">投加 5 mL (feed 5)</button>
+                <button class="btn btn-primary" data-cmd="feed 10">投加 10 mL (feed 10)</button>
+                <button class="btn btn-ghost" data-cmd="feed 20">投加 20 mL (feed 20)</button>
+                <button class="btn btn-danger-soft" data-cmd="dose stop">紧急停泵 (dose stop)</button>
+              </div>
+              <div class="slider-row">
+                <label class="inline-input">
+                  <span>自定义用量 (mL):</span>
+                  <input type="number" id="feedMl" min="1" max="200" step="1" value="10">
+                </label>
+                <button id="btnSendFeed" class="btn btn-cyan">立即发送 feed</button>
+              </div>
+            </div>
+
+            <div class="control-box">
+              <div class="box-title">
+                <span>蠕动泵投加实时进度（来自 [DOSER] 日志）</span>
+                <strong id="doseText" class="accent-text">空闲 · 0%</strong>
+              </div>
+              <div class="progress-track">
+                <div id="doseProgressBar" class="progress-fill" style="width: 0%;"></div>
+              </div>
+              <div class="kpi-sub">单板直连说明：PE5 (J17 14脚 / CN3 26脚) 1 kHz PWM 直接驱动 D4184 #4，到点瞬停防滴漏</div>
+            </div>
+          </div>
+
+          <!-- Tab 3: 模式与执行器 -->
+          <div class="tab-panel" id="tab-mode">
+            <div class="control-box">
+              <div class="box-title"><span>系统工作模式切换 & 故障解锁</span></div>
+              <div class="panel-row wrap">
+                <button class="btn btn-primary" data-cmd="mode auto">自动托管 (mode auto)</button>
+                <button class="btn btn-warn" data-cmd="mode manual">手动模式 (mode manual)</button>
+                <button class="btn btn-ghost" data-cmd="mode maint">维护暂停 (mode maint)</button>
+                <button class="btn btn-cyan" data-cmd="ack">故障确认解锁 (ack)</button>
+              </div>
+              <p class="hint-text">注意：漏水排除后需擦干探针再发 <code>ack</code>；手动模式下 15 秒无新指令会自动退回 <code>IDLE</code>。</p>
+            </div>
+
+            <div class="control-box">
+              <div class="box-title"><span>手动水泵启停（须先切到 MANUAL，两泵硬件互斥）</span></div>
+              <div class="pump-grid">
+                <div class="pump-card">
+                  <span>进水泵 · PA4</span>
+                  <div class="panel-row">
+                    <button class="btn btn-cyan" data-cmd="pump fill on">开启进水</button>
+                    <button class="btn btn-ghost" data-cmd="pump fill off">停止进水</button>
+                  </div>
+                </div>
+                <div class="pump-card">
+                  <span>排水泵 · PA6</span>
+                  <div class="panel-row">
+                    <button class="btn btn-warn" data-cmd="pump drain on">开启排水</button>
+                    <button class="btn btn-ghost" data-cmd="pump drain off">停止排水</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Tab 4: EEPROM 参数 -->
+          <div class="tab-panel" id="tab-param">
+            <div class="control-box">
+              <div class="box-title">
+                <span>AT24C02 掉电阈值（发送 <code>set show</code> 会自动回填）</span>
+                <button class="btn btn-ghost btn-sm" data-cmd="set show">刷新读取</button>
+              </div>
+
+              <div class="param-rows">
+                <div class="param-item">
+                  <span class="param-name">控温区间 (°C)</span>
+                  <div class="param-inputs">
+                    <input type="number" id="paramTempLow" step="0.5" value="24.0" title="低温开启加热">
+                    <span>~</span>
+                    <input type="number" id="paramTempTarget" step="0.5" value="26.0" title="目标停加热">
+                  </div>
+                  <button id="btnSetTemp" class="btn btn-primary btn-sm">保存温度</button>
+                </div>
+
+                <div class="param-item">
+                  <span class="param-name">液位阈值 (cm)</span>
+                  <div class="param-inputs three">
+                    <input type="number" id="paramLvlFull" step="0.5" value="8.0" title="满缸距离(越小越深)">
+                    <input type="number" id="paramLvlTgt" step="0.5" value="14.0" title="目标距离">
+                    <input type="number" id="paramLvlEmpty" step="0.5" value="25.0" title="空缸距离(越大越浅)">
+                  </div>
+                  <button id="btnSetLevel" class="btn btn-primary btn-sm">保存液位</button>
+                </div>
+
+                <div class="param-item">
+                  <span class="param-name">TDS 换水阈值 (ppm)</span>
+                  <div class="param-inputs single">
+                    <input type="number" id="paramTds" step="10" value="400">
+                  </div>
+                  <button id="btnSetTds" class="btn btn-primary btn-sm">保存 TDS</button>
+                </div>
+
+                <div class="param-item">
+                  <span class="param-name">默认循环流速 (L/m)</span>
+                  <div class="param-inputs single">
+                    <input type="number" id="paramFlow" min="0.4" max="1.0" step="0.05" value="0.70">
+                  </div>
+                  <button id="btnSetFlow" class="btn btn-primary btn-sm">保存流速</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Tab 5: PE5 蠕动泵标定 -->
+          <div class="tab-panel" id="tab-doser">
+            <div class="control-box">
+              <div class="box-title">
+                <span>PE5 蠕动泵排空、15s 量筒标定与急停</span>
+                <span class="mini-badge badge-ok">TIM9_CH1 · 1kHz</span>
+              </div>
+              <div class="panel-row wrap">
+                <button class="btn btn-ghost" data-cmd="dose prime">排空灌管 5s (dose prime)</button>
+                <button class="btn btn-primary" data-cmd="dose cal">标定运行 15s (dose cal)</button>
+                <button class="btn btn-cyan" data-cmd="dose status">查询泵状态 (dose status)</button>
+                <button class="btn btn-danger-soft" data-cmd="dose stop">紧急停泵 (dose stop)</button>
+              </div>
+
+              <div class="calib-bar">
+                <span>15秒量筒标定换算：实测出水</span>
+                <input type="number" id="calibVol" min="1" max="50" step="0.1" value="12.5">
+                <span>mL → 填入 <code>doser_local.h</code> 宏 <code>DOSER_FLOW_TENTH_ML_PER_MIN</code> =</span>
+                <strong id="calibResult" class="accent-text">500U</strong>
+              </div>
+            </div>
+
+            <div class="control-box">
+              <div class="box-title"><span>单板串口接线速查（USART1 PA9/PA10）</span></div>
+              <p class="hint-text">USB 线直插野火 F407 的 <code>USB 转串口</code>（CH340）；板载跳帽 <code>J80</code>/<code>J81</code> 保持插上，<code>J77</code>/<code>J78</code> 保持拔掉；蠕动泵 D4184 #4 信号线接 <code>PE5</code>（<code>J17</code> 第 14 脚 / <code>CN3</code> 第 26 脚）。</p>
+            </div>
+          </div>
+        </div>
+
+        <!-- 专属发送历史记录与自由输入框 -->
+        <div class="tx-history-section">
+          <div class="section-subhead">
+            <span>发送历史队列（仅显示 TX 发出的指令，点击任意条可一键重发）</span>
+            <button id="btnClearTx" class="btn-link">清空发送区</button>
+          </div>
+          <div id="txHistoryList" class="tx-history-list">
+            <div class="log-empty">尚未发送任何指令…</div>
+          </div>
+
+          <form id="txForm" class="tx-composer">
+            <input type="text" id="txInput" placeholder="输入自定义指令（如 wave 0.7 0.2 4000 / feed 10 / status），↑↓ 翻历史" autocomplete="off">
+            <select id="txEol" title="行尾结束符（F407 CLI 需选择 \r\n）">
+              <option value="crlf" selected>加 \r\n</option>
+              <option value="lf">加 \n</option>
+              <option value="none">不加换行</option>
+            </select>
+            <button type="submit" class="btn btn-cyan">发送 TX</button>
+          </form>
+        </div>
+      </section>
+
+      <!-- ==================== 右侧：数据接收区 RX ==================== -->
+      <section class="pane pane-rx glass">
+        <div class="pane-header pane-header-rx">
+          <div class="pane-title">
+            <span class="dir-tag dir-rx">RX</span>
+            <h2>数据接收监视区（纯净下位机回传）</h2>
+          </div>
+          <div class="pane-stats">
+            <span>收到 <strong id="rxCount">0</strong> 行</span>
+            <span>·</span>
+            <span><strong id="rxBytes">0</strong> B</span>
+          </div>
+        </div>
+
+        <div class="rx-toolbar">
+          <div class="filter-pills" id="rxFilters">
+            <button class="filter-pill active" data-filter="all">全部</button>
+            <button class="filter-pill" data-filter="sensor">传感 SENSOR</button>
+            <button class="filter-pill" data-filter="cli">CLI / 泵</button>
+            <button class="filter-pill" data-filter="doser">蠕动泵 DOSER</button>
+            <button class="filter-pill" data-filter="diag">诊断 DIAG</button>
+            <button class="filter-pill" data-filter="warn">告警 / 错误</button>
+          </div>
+          <div class="rx-actions">
+            <input type="search" id="rxSearch" placeholder="过滤关键字…">
+            <label class="toggle-check">
+              <input type="checkbox" id="chkAutoScroll" checked>
+              <span>自动滚屏</span>
+            </label>
+            <button id="btnPauseRx" class="btn btn-ghost btn-sm">暂停显示</button>
+            <button id="btnExportRx" class="btn btn-ghost btn-sm">导出 .txt</button>
+            <button id="btnClearRx" class="btn btn-danger-soft btn-sm">清空接收</button>
+          </div>
+        </div>
+
+        <div id="rxLogList" class="rx-log-list" aria-live="polite">
+          <div class="log-empty">
+            等待下位机串口数据…<br>
+            <span>请使用 Chrome / Edge 点击右上角 <strong>连接 F407 串口</strong>，或先点 <strong>演示模式</strong> 体验完整界面。</span>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div id="toast" class="toast" role="status"></div>
+  <script src="./app.js"></script>
+</body>
+</html>

@@ -6,12 +6,21 @@
 #include "sensors_act_if.h"
 
 /*
- * [成员 C 负责] 周期性传感采集任务。
- * 第 1 步：创建传感任务骨架（空循环 + 心跳）。
- * 第 3 步：接入 5 路采样（温度/液位/TDS/漏水/浮球），构造传感事件投递全局 xSensorQueue。
- *
- * 采样周期 1000ms：DS18B20 温度转换约 750ms，用 "上一轮 read + 本轮 request" 流水线，1s 足够。
+ * [成员 C/B 合流优化] 周期性传感采集任务（10 ms 内部节拍 + 1000 ms 常规上报）。
+ *   1. 漏水/浮球每 10 ms 轮询一次，满足成员 B 的 5 次采样 50 ms 消抖与低水位秒停加热；
+ *      消抖状态跳变时立即向状态机投递安全事件；
+ *   2. DS18B20 (>=750 ms) 与 HC-SR04 (~60 ms) 非阻塞状态机等待期间返回 APP_ERR_INVALID_STATE
+ *      仅表示“正在测量”，不误判为故障，真正超时/无探头/CRC 错才置 valid=false；
+ *   3. TDS 温度补偿使用有效水温或回退 25.0 °C。
  */
+
+#define SENSOR_POLL_MS          10U
+#define SENSOR_REPORT_TICKS     100U   /* 100 * 10ms = 1000 ms 常规上报周期 */
+#define TEMP_CONV_WAIT_MS       760U   /* DS18B20 12-bit 转换最短等待 750 ms */
+#define TEMP_CONV_TIMEOUT_MS    1200U
+#define LEVEL_STALE_TIMEOUT_MS  1500U
+#define LEVEL_MAX_FAIL_CNT      3U
+#define SAFETY_SETTLE_TICKS     6U     /* 上电后等待 60 ms 完成首轮 5 次消抖采样 */
 
 static uint32_t s_sensor_dropped = 0;  /* 队列满导致的丢包计数 */
 
@@ -23,85 +32,207 @@ static void post_event(const sensor_event_t *ev)
     }
 }
 
-static void sample_temperature(float *temp_c, bool *temp_valid)
+static void post_temp_event(float temp_c, bool valid)
 {
     sensor_event_t ev;
-    /* 读上一轮发起的转换结果；第一次循环还没发起过 → valid=false，状态机会忽略 */
-    *temp_valid = (sensor_temp_read_c(temp_c) == APP_OK);
-    ev.type = SENSOR_EVENT_TEMPERATURE;
-    ev.valid = *temp_valid;
-    ev.value.temperature_c = *temp_c;
-    post_event(&ev);
-
-    (void)sensor_temp_request();  /* 发起下一次转换，下个周期读 */
-}
-
-static void sample_level(float *level_cm, bool *valid)
-{
-    sensor_event_t ev;
-    *valid = (sensor_level_read_cm(level_cm) == APP_OK);
-    ev.type = SENSOR_EVENT_LEVEL;
-    ev.valid = *valid;
-    ev.value.level_cm = *level_cm;
+    ev.type                = SENSOR_EVENT_TEMPERATURE;
+    ev.valid               = valid;
+    ev.value.temperature_c = temp_c;
     post_event(&ev);
 }
 
-static void sample_tds(float temp_c, float *tds_ppm, bool *valid)
+static void post_level_event(float level_cm, bool valid)
 {
     sensor_event_t ev;
-    *valid = (sensor_tds_read_ppm(temp_c, tds_ppm) == APP_OK);
-    ev.type = SENSOR_EVENT_TDS;
-    ev.valid = *valid;
-    ev.value.tds_ppm = *tds_ppm;
+    ev.type           = SENSOR_EVENT_LEVEL;
+    ev.valid          = valid;
+    ev.value.level_cm = level_cm;
     post_event(&ev);
 }
 
-static void sample_leak(bool *leak)
+static void post_tds_event(float tds_ppm, bool valid)
 {
     sensor_event_t ev;
-    *leak = sensor_is_leaking();
-    ev.type = SENSOR_EVENT_LEAK;
-    ev.valid = true;              /* 布尔量读了就有值，无"无效"概念 */
-    ev.value.leak = *leak;
+    ev.type          = SENSOR_EVENT_TDS;
+    ev.valid         = valid;
+    ev.value.tds_ppm = tds_ppm;
     post_event(&ev);
 }
 
-static void sample_float_low(bool *float_low)
+static void post_leak_event(bool leak)
 {
     sensor_event_t ev;
-    *float_low = sensor_is_float_low();
-    ev.type = SENSOR_EVENT_FLOAT_LOW;
-    ev.valid = true;
-    ev.value.float_low = *float_low;
+    ev.type       = SENSOR_EVENT_LEAK;
+    ev.valid      = true;
+    ev.value.leak = leak;
+    post_event(&ev);
+}
+
+static void post_float_low_event(bool float_low)
+{
+    sensor_event_t ev;
+    ev.type            = SENSOR_EVENT_FLOAT_LOW;
+    ev.valid           = true;
+    ev.value.float_low = float_low;
     post_event(&ev);
 }
 
 static void sensor_task(void *pvParameters)
 {
-    (void)pvParameters;          /* 队列走全局 xSensorQueue，不需要参数 */
-    TickType_t last_wake = xTaskGetTickCount();
+    TickType_t last_wake       = xTaskGetTickCount();
+    uint32_t   report_ticks    = 0U;
+    uint32_t   boot_ticks      = 0U;
 
-    float temp_c = 0.0f, level_cm = 0.0f, tds_ppm = 0.0f;
-    bool leak = false, float_low = false;
-    bool temp_valid = false, level_valid = false, tds_valid = false;
+    float      temp_c          = 0.0f;
+    float      level_cm        = 0.0f;
+    float      tds_ppm         = 0.0f;
+    bool       temp_valid      = false;
+    bool       level_valid     = false;
+    bool       tds_valid       = false;
+    bool       leak            = false;
+    bool       float_low       = true;
+    bool       prev_leak       = false;
+    bool       prev_float_low  = true;
+    bool       safety_settled  = false;
 
-    (void)sensor_temp_request();  /* 先发起第一次温度转换 */
+    bool       temp_converting = false;
+    uint16_t   temp_wait_ms    = 0U;
+    uint16_t   temp_retry_ms   = 0U;
+
+    uint16_t   level_age_ms    = 0U;
+    uint8_t    level_fail_cnt  = 0U;
+
+    (void)pvParameters;
+
+    /* 启动首轮 DS18B20 温度转换，约 760 ms 后在第 1 次 1 s 上报前即可读出有效温度 */
+    if (sensor_temp_request() == APP_OK) {
+        temp_converting = true;
+    }
 
     for (;;) {
-        sample_temperature(&temp_c, &temp_valid);
-        sample_level(&level_cm, &level_valid);
-        sample_tds(temp_c, &tds_ppm, &tds_valid);
-        sample_leak(&leak);
-        sample_float_low(&float_low);
+        app_err_t err;
+        float     raw_val;
 
-        /* 第 3 步验收：串口打印最新采样值 */
-        printf("[SENSOR] T=%.1fC(%d) L=%.1fcm(%d) TDS=%.0fppm(%d) leak=%d low=%d drop=%lu\r\n",
-               temp_c, (int)temp_valid, level_cm, (int)level_valid,
-               tds_ppm, (int)tds_valid, (int)leak, (int)float_low,
-               (unsigned long)s_sensor_dropped);
+        /* 1. 每 10 ms 采样漏水与浮球（完成 50 ms 消抖 + 低水位实时熄灭加热），跳变立刻上报 */
+        leak      = sensor_is_leaking();
+        float_low = sensor_is_float_low();
 
-        xEventGroupSetBits(xHeartbeatGroup, HEARTBEAT_SENSOR);
-        vTaskDelayUntil(&last_wake, pdMS_TO_TICKS(1000U));
+        if (!safety_settled) {
+            boot_ticks++;
+            if (boot_ticks >= SAFETY_SETTLE_TICKS) {
+                safety_settled = true;
+                prev_leak      = leak;
+                prev_float_low = float_low;
+                post_leak_event(leak);
+                post_float_low_event(float_low);
+            }
+        } else {
+            if (leak != prev_leak) {
+                prev_leak = leak;
+                post_leak_event(leak);
+            }
+            if (float_low != prev_float_low) {
+                prev_float_low = float_low;
+                post_float_low_event(float_low);
+            }
+        }
+
+        /* 2. 非阻塞跟进 DS18B20 转换状态机 */
+        if (temp_converting) {
+            temp_wait_ms += SENSOR_POLL_MS;
+            if (temp_wait_ms >= TEMP_CONV_WAIT_MS) {
+                err = sensor_temp_read_c(&raw_val);
+                if (err == APP_OK) {
+                    temp_c          = raw_val;
+                    temp_valid      = true;
+                    temp_converting = false;
+                    temp_wait_ms    = 0U;
+                    temp_retry_ms   = 0U;
+                    if (sensor_temp_request() == APP_OK) {
+                        temp_converting = true;
+                    }
+                } else if (err == APP_ERR_INVALID_STATE) {
+                    if (temp_wait_ms >= TEMP_CONV_TIMEOUT_MS) {
+                        temp_valid      = false;
+                        temp_converting = false;
+                        temp_wait_ms    = 0U;
+                    }
+                } else {
+                    temp_valid      = false;
+                    temp_converting = false;
+                    temp_wait_ms    = 0U;
+                }
+            }
+        } else {
+            temp_retry_ms += SENSOR_POLL_MS;
+            if (temp_retry_ms >= 1000U) {
+                temp_retry_ms = 0U;
+                if (sensor_temp_request() == APP_OK) {
+                    temp_converting = true;
+                    temp_wait_ms    = 0U;
+                } else {
+                    temp_valid = false;
+                }
+            }
+        }
+
+        /* 3. 非阻塞跟进 HC-SR04 测距与 60 ms 触发节拍 */
+        err = sensor_level_read_cm(&raw_val);
+        if (err == APP_OK) {
+            level_cm       = raw_val;
+            level_valid    = true;
+            level_fail_cnt = 0U;
+            level_age_ms   = 0U;
+        } else if (err == APP_ERR_INVALID_STATE) {
+            if (level_age_ms < LEVEL_STALE_TIMEOUT_MS) {
+                level_age_ms += SENSOR_POLL_MS;
+            }
+            if (level_age_ms >= LEVEL_STALE_TIMEOUT_MS) {
+                level_valid = false;
+            }
+        } else {
+            if (level_fail_cnt < LEVEL_MAX_FAIL_CNT) {
+                level_fail_cnt++;
+            }
+            if (level_age_ms < LEVEL_STALE_TIMEOUT_MS) {
+                level_age_ms += SENSOR_POLL_MS;
+            }
+            if ((level_fail_cnt >= LEVEL_MAX_FAIL_CNT) ||
+                (level_age_ms >= LEVEL_STALE_TIMEOUT_MS)) {
+                level_valid = false;
+            }
+        }
+
+        /* 4. 每 1000 ms（100 拍）采样一次 TDS、统一投递五路快照事件、打印串口并打卡心跳 */
+        report_ticks++;
+        if (report_ticks >= SENSOR_REPORT_TICKS) {
+            float tds_temp_comp = temp_valid ? temp_c : 25.0f;
+            report_ticks = 0U;
+
+            if (sensor_tds_read_ppm(tds_temp_comp, &raw_val) == APP_OK) {
+                tds_ppm   = raw_val;
+                tds_valid = true;
+            } else {
+                tds_valid = false;
+            }
+
+            post_temp_event(temp_c, temp_valid);
+            post_level_event(level_cm, level_valid);
+            post_tds_event(tds_ppm, tds_valid);
+            post_leak_event(leak);
+            post_float_low_event(float_low);
+
+            printf("[SENSOR] T=%.1fC(%d) L=%.1fcm(%d) TDS=%.0fppm(%d) leak=%d low=%d drop=%lu\r\n",
+                   (double)temp_c, (int)temp_valid,
+                   (double)level_cm, (int)level_valid,
+                   (double)tds_ppm, (int)tds_valid,
+                   (int)leak, (int)float_low,
+                   (unsigned long)s_sensor_dropped);
+
+            xEventGroupSetBits(xHeartbeatGroup, HEARTBEAT_SENSOR);
+        }
+
+        vTaskDelayUntil(&last_wake, pdMS_TO_TICKS(SENSOR_POLL_MS));
     }
 }
 

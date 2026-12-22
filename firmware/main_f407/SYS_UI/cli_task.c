@@ -5,6 +5,7 @@
 
 #include "bsp_uart.h"
 #include "control_task.h"
+#include "doser_local.h"
 #include "motor_can_if.h"
 #include "param_store.h"
 
@@ -139,13 +140,14 @@ static void cli_cmd_feed(const char *arg)
     post_command(&cmd);
 }
 
-/* 循环泵/造浪物理范围（与成员 A pump_pid.c 底层限幅对齐） */
-#define WAVE_FLOW_MIN_LPM     0.3f
-#define WAVE_FLOW_MAX_LPM     2.0f
+/* 循环泵/造浪物理范围（与成员 A 实测上限 1.0 L/min、干转线 0.3 L/min 对齐） */
+#define WAVE_FLOW_MIN_LPM     0.4f
+#define WAVE_FLOW_MAX_LPM     1.0f
+#define WAVE_FLOW_EPS         0.001f
 #define WAVE_PERIOD_MIN_MS    1000U
 #define WAVE_PERIOD_MAX_MS    60000U
-#define WAVE_DEFAULT_BASE_LPM 1.0f
-#define WAVE_DEFAULT_AMP_LPM  0.4f
+#define WAVE_DEFAULT_BASE_LPM 0.7f
+#define WAVE_DEFAULT_AMP_LPM  0.3f
 #define WAVE_DEFAULT_PERIOD   8000U
 
 static void cli_cmd_wave(const char *arg)
@@ -162,7 +164,7 @@ static void cli_cmd_wave(const char *arg)
         return;
     }
 
-    /* 2. 默认正弦造浪：wave on (1.0 ± 0.4 L/min, 8000ms) */
+    /* 2. 默认正弦造浪：wave on (0.7 ± 0.3 L/min, 8000ms) */
     if (strcmp(arg, "on") == 0) {
         err = control_task_set_circ_config(CIRC_PUMP_MODE_WAVE,
                                            WAVE_DEFAULT_BASE_LPM,
@@ -178,9 +180,10 @@ static void cli_cmd_wave(const char *arg)
         return;
     }
 
-    /* 3. 恒流模式：wave const <lpm> (0.3 ~ 2.0 L/min) */
+    /* 3. 恒流模式：wave const <lpm> (0.4 ~ 1.0 L/min) */
     if (strncmp(arg, "const ", 6) == 0 && sscanf(arg + 6, "%f", &base) == 1) {
-        if (base < WAVE_FLOW_MIN_LPM || base > WAVE_FLOW_MAX_LPM) {
+        if (base < (WAVE_FLOW_MIN_LPM - WAVE_FLOW_EPS) ||
+            base > (WAVE_FLOW_MAX_LPM + WAVE_FLOW_EPS)) {
             printf("[CLI] const range: %.1f ~ %.1f L/min\r\n",
                    (double)WAVE_FLOW_MIN_LPM, (double)WAVE_FLOW_MAX_LPM);
             return;
@@ -197,8 +200,8 @@ static void cli_cmd_wave(const char *arg)
     /* 4. 自定义正弦造浪：wave <base> <amp> <period_ms> */
     if (sscanf(arg, "%f %f %u", &base, &amp, &period) == 3) {
         if (amp <= 0.0f ||
-            (base - amp) < WAVE_FLOW_MIN_LPM ||
-            (base + amp) > WAVE_FLOW_MAX_LPM ||
+            (base - amp) < (WAVE_FLOW_MIN_LPM - WAVE_FLOW_EPS) ||
+            (base + amp) > (WAVE_FLOW_MAX_LPM + WAVE_FLOW_EPS) ||
             period < WAVE_PERIOD_MIN_MS ||
             period > WAVE_PERIOD_MAX_MS) {
             printf("[CLI] wave limits: base-amp>=%.1f, base+amp<=%.1f, period %u~%ums\r\n",
@@ -216,7 +219,7 @@ static void cli_cmd_wave(const char *arg)
         return;
     }
 
-    printf("[CLI] usage: wave off | wave on | wave const <0.3~2.0> | wave <base> <amp> <ms>\r\n");
+    printf("[CLI] usage: wave off | wave on | wave const <0.4~1.0> | wave <base> <amp> <ms>\r\n");
 }
 
 static void cli_cmd_ack(void)
@@ -281,6 +284,38 @@ static void cli_cmd_set(const char *arg)
     }
 }
 
+static void cli_cmd_dose(const char *arg)
+{
+    doser_local_status_t ds;
+    app_err_t            err;
+
+    if (strcmp(arg, "prime") == 0) {
+        err = doser_local_start_timed_ms(5000U);
+        if (err != APP_OK) {
+            printf("[DOSER] dose prime rejected: %s\r\n", app_err_to_str(err));
+        }
+    } else if (strcmp(arg, "cal") == 0) {
+        err = doser_local_start_timed_ms(15000U);
+        if (err != APP_OK) {
+            printf("[DOSER] dose cal rejected: %s\r\n", app_err_to_str(err));
+        }
+    } else if (strcmp(arg, "stop") == 0) {
+        doser_local_stop_normal();
+        printf("[DOSER] 已停止 PE5 蠕动泵\r\n");
+    } else if (strcmp(arg, "status") == 0) {
+        doser_local_get_status(&ds);
+        printf("[DOSER] state=%u pct=%u%% dosed=%.1f/%.1f mL pwm=%u%% fault=%u\r\n",
+               (unsigned int)ds.state,
+               (unsigned int)ds.progress_pct,
+               (double)ds.dosed_tenth_ml * 0.1,
+               (double)ds.target_tenth_ml * 0.1,
+               (unsigned int)(ds.pwm_permille / 10U),
+               (unsigned int)ds.fault_code);
+    } else {
+        printf("[CLI] usage: dose prime | dose cal | dose stop | dose status\r\n");
+    }
+}
+
 static void cli_process_line(const char *line)
 {
     if (strcmp(line, "status") == 0) {
@@ -291,6 +326,8 @@ static void cli_process_line(const char *line)
         cli_cmd_pump(line + 5);
     } else if (strncmp(line, "feed ", 5) == 0) {
         cli_cmd_feed(line + 5);
+    } else if (strncmp(line, "dose ", 5) == 0) {
+        cli_cmd_dose(line + 5);
     } else if (strncmp(line, "wave ", 5) == 0) {
         cli_cmd_wave(line + 5);
     } else if (strcmp(line, "ack") == 0) {

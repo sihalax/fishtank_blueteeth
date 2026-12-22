@@ -4,15 +4,27 @@
 #include <stdint.h>
 #include "stm32f4xx.h"
 
+/*
+ * 调试/CLI 串口端口模式：
+ *   BSP_UART_DUAL_MODE == 0U : 单口模式（默认 1U = USART1 PA9/PA10 板载 USB-CH340）。
+ *   BSP_UART_DUAL_MODE == 1U : USART1 与 USART3 同时使能作 CLI 串口。
+ */
+#ifndef BSP_UART_DUAL_MODE
+#define BSP_UART_DUAL_MODE 0U
+#endif
+
+#ifndef BSP_UART_PORT
+#define BSP_UART_PORT      1U
+#endif
+
 /* 单行接收缓冲区最大字节数（含末尾 '\0'），与 CLI 行队列元素大小对齐 */
 #define BSP_UART_LINE_MAX  64U
 
-/* 整行接收回调类型：USART3 收到以 \r 或 \n 结尾的一行后在中断中触发 */
+/* 整行接收回调类型：收到以 \r 或 \n 结尾的一行后在中断中触发 */
 typedef void (*uart_line_cb_t)(const char *line);
 
 /*
- * 调试/CLI 串口驱动：USART3（PB10 TX / PB11 RX），默认 115200 8N1。
- * 使用外接 USB-TTL 模块连接 PB10(TX)/PB11(RX)/GND。
+ * 调试/CLI 串口驱动：默认 115200 8N1（USART1 PA9/PA10）。
  */
 void bsp_uart_init(uint32_t baudrate);
 
@@ -20,3 +32,4 @@ void bsp_uart_init(uint32_t baudrate);
 void bsp_uart_set_line_callback(uart_line_cb_t cb);
 
 #endif /* BSP_UART_H */
+

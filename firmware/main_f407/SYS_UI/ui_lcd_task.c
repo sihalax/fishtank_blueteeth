@@ -18,7 +18,7 @@
  *      并在 Keil 工程加入上述文件与 FWLIB/Src/stm32f4xx_fsmc.c；
  *   2. 将下方 LCD_HW_ENABLE 改为 1。
  */
-#define LCD_HW_ENABLE   0
+#define LCD_HW_ENABLE   1
 
 #if LCD_HW_ENABLE
 #include "bsp_nt35510_lcd.h"
@@ -198,8 +198,8 @@ static void refresh_dashboard(void)
                    (int)s.fill_enabled, (int)s.drain_enabled, (int)s.heater_enabled);
     draw_line_if_dirty(5U, raw, LCD_COLOR_WHITE);
 
-    /* 行 6：CAN 扩展节点在线状态 */
-    (void)snprintf(raw, sizeof(raw), "CAN   : %s", can_online ? "ONLINE" : "OFFLINE");
+    /* 行 6：本地 PE5 蠕动泵投加就绪状态 */
+    (void)snprintf(raw, sizeof(raw), "DOSER : %s", can_online ? "READY" : "OFF");
     draw_line_if_dirty(6U, raw, can_online ? LCD_COLOR_GREEN : LCD_COLOR_RED);
 
     /* 行 7：告警码汇总 */

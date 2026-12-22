@@ -6,7 +6,23 @@
 /*
  * [成员 A 负责] YF-S401 霍尔水流量计输入捕获驱动（TIM4_CH2 / PB7）。
  */
-void  bsp_flow_init(void);
-float bsp_flow_get_filtered_lpm(void);
+
+/* 初始化 PB7 与 TIM4_CH2 输入捕获（与成员 B 共享 TIM4 1 MHz 时基，不覆盖 CH1） */
+void     bsp_flow_init(void);
+
+/* 获取一阶低通滤波后的实时流速（单位：L/min，范围 0.00 ~ 6.00，超 500 ms 无脉冲自动归零） */
+float    bsp_flow_get_filtered_lpm(void);
+
+/* 获取未滤波的原始瞬时流速（单位：L/min，用于 M2 调试与 M3 波形对比） */
+float    bsp_flow_get_raw_lpm(void);
+
+/* 获取累计捕获到的有效上升沿脉冲总数（单位：个） */
+uint32_t bsp_flow_get_pulse_count(void);
+
+/* 获取 TIM4 16 位计数器溢出总次数（每 +1 对应 65.536 ms，约每秒 +15 次） */
+uint32_t bsp_flow_get_ovf_count(void);
+
+/* TIM4 流量通道中断处理子函数（仅处理 CC2 与 Update，便于与成员 B 共用 TIM4_IRQHandler） */
+void     bsp_flow_irq_handler(void);
 
 #endif /* BSP_FLOW_H */

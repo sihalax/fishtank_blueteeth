@@ -42,8 +42,8 @@ typedef struct {
 
 static circ_pump_cfg_t g_circ_cfg = {
     .mode      = CIRC_PUMP_MODE_CONST,
-    .base_lpm  = 1.0f,
-    .amp_lpm   = 0.4f,
+    .base_lpm  = 0.7f,
+    .amp_lpm   = 0.3f,
     .period_ms = 8000U
 };
 

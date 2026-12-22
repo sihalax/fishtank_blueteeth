@@ -8,12 +8,12 @@
 
 | 成员 | 独占代码目录（仅自己可修改） | 实现的冻结接口 | 对外调用的接口（只读） |
 |---|---|---|---|
-| **成员 A**（电机闭环与 CAN 子系统） | `common/`、`firmware/module_f103/`、`firmware/main_f407/MOTOR_CAN/` | [motor_can_if.h](file:///c:/Users/curry/Desktop/AntigravityCode/智能鱼缸/firmware/main_f407/IF/motor_can_if.h)、[can_protocol.h](file:///c:/Users/curry/Desktop/AntigravityCode/智能鱼缸/common/can_protocol.h) | [sys_event_if.h](file:///c:/Users/curry/Desktop/AntigravityCode/智能鱼缸/firmware/main_f407/IF/sys_event_if.h) |
-| **成员 B**（传感器、开关执行器与水路硬件） | `firmware/main_f407/SENSORS_ACT/` | [sensors_act_if.h](file:///c:/Users/curry/Desktop/AntigravityCode/智能鱼缸/firmware/main_f407/IF/sensors_act_if.h) | — |
-| **成员 C**（RTOS 架构、纯 C 状态机单测与交互） | `firmware/app/core/`、`tests/host/`、`firmware/main_f407/SYS_UI/`、`docs/` | [sys_event_if.h](file:///c:/Users/curry/Desktop/AntigravityCode/智能鱼缸/firmware/main_f407/IF/sys_event_if.h) | [motor_can_if.h](file:///c:/Users/curry/Desktop/AntigravityCode/智能鱼缸/firmware/main_f407/IF/motor_can_if.h)、[sensors_act_if.h](file:///c:/Users/curry/Desktop/AntigravityCode/智能鱼缸/firmware/main_f407/IF/sensors_act_if.h) |
+| **成员 A**（电机闭环与 CAN 子系统） | `common/`、`firmware/module_f103/`、`firmware/main_f407/MOTOR_CAN/` | [motor_can_if.h](../firmware/main_f407/IF/motor_can_if.h)、[can_protocol.h](../common/can_protocol.h) | [sys_event_if.h](../firmware/main_f407/IF/sys_event_if.h) |
+| **成员 B**（传感器、开关执行器与水路硬件） | `firmware/main_f407/SENSORS_ACT/` | [sensors_act_if.h](../firmware/main_f407/IF/sensors_act_if.h) | — |
+| **成员 C**（RTOS 架构、纯 C 状态机单测与交互） | `firmware/app/core/`、`tests/host/`、`firmware/main_f407/SYS_UI/`、`docs/` | [sys_event_if.h](../firmware/main_f407/IF/sys_event_if.h) | [motor_can_if.h](../firmware/main_f407/IF/motor_can_if.h)、[sensors_act_if.h](../firmware/main_f407/IF/sensors_act_if.h) |
 
 ### 协作铁律
-1. **禁止跨区改文件**：所有模块 `.c/.h` 已预先登记在 [FishTank.uvprojx](file:///c:/Users/curry/Desktop/AntigravityCode/智能鱼缸/firmware/main_f407/MDK/FishTank.uvprojx) 并带有可编译空桩；日常开发只在自己的独占目录内编写实现，不触碰他人目录和 `.uvprojx`。
+1. **禁止跨区改文件**：所有模块 `.c/.h` 已预先登记在 [FishTank.uvprojx](../firmware/main_f407/MDK/FishTank.uvprojx) 并带有可编译空桩；日常开发只在自己的独占目录内编写实现，不触碰他人目录和 `.uvprojx`。
 2. **契约头文件冻结**：`IF/*.h` 与 `common/can_protocol.h` 为三方契约；确需新增参数或函数时，必须三人同步确认后再统一修改。
 3. **Git 分支流程**：三人分别在 `feat/member-a`、`feat/member-b`、`feat/member-c` 分支开发；每次合入 `main` 前须保证 Keil 零报错且主机 `ctest` 全绿。
 
@@ -49,7 +49,7 @@
 
 ### Step A4：实现 F103 CAN 从站与断线自治停泵（第 2 周后半）
 - 外接 SN65HVD230（3.3 V 供电，确认总线两端 120 Ω 终端与共地）。
-- 实现 [can_protocol.h](file:///c:/Users/curry/Desktop/AntigravityCode/智能鱼缸/common/can_protocol.h) 从站逻辑：每 100 ms 发 `0x701` 心跳、每 200 ms 发 `0x301` 进度状态；收到 `0x201` 回 `0x281` 并启动投加；收到 `0x080` 或超过 500 ms 未收到 `0x100` 主控心跳时立即调用 `stepper_stop_emergency()`。
+- 实现 [can_protocol.h](../common/can_protocol.h) 从站逻辑：每 100 ms 发 `0x701` 心跳、每 200 ms 发 `0x301` 进度状态；收到 `0x201` 回 `0x281` 并启动投加；收到 `0x080` 或超过 500 ms 未收到 `0x100` 主控心跳时立即调用 `stepper_stop_emergency()`。
 - **验收**：逻辑分析仪抓到 250 kbit/s 标准帧；停止发主控心跳后 500 ms 内步进电机立刻停转。
 
 ### Step A5：接手 F407 实现循环泵流量 PID 与正弦造浪（第 3 周前半）
@@ -70,7 +70,7 @@
 ## 4. 成员 B 详细实施步骤（传感器、开关执行器与水路台架）
 
 ### Step B1：验证 F407 骨架、核对引脚并实现 DWT 微秒延时（第 1 周前半）
-- 插回开发板 `J80/J81` 串口跳帽，用 Keil Assistant 编译下载当前 [FishTank.uvprojx](file:///c:/Users/curry/Desktop/AntigravityCode/智能鱼缸/firmware/main_f407/MDK/FishTank.uvprojx)，确认绿灯 500 ms 闪烁、串口 115200 正常输出。
+- 插回开发板 `J80/J81` 串口跳帽，用 Keil Assistant 编译下载当前 [FishTank.uvprojx](../firmware/main_f407/MDK/FishTank.uvprojx)，确认绿灯 500 ms 闪烁、串口 115200 正常输出。
 - 核对野火原理图确认空闲 GPIO（避开 `PA0`、`PA1/PA7`、`PB3–PB5/PG6`、`PB8/PB9`、`PF6–PF8`、`PG7` 及 NT35510 引脚）。
 - 实现 `SENSORS_ACT/bsp_dwt.c`（使能 `CoreDebug->DEMCR` 与 `DWT->CYCCNT` 实现精准 `bsp_delay_us`）。
 
@@ -103,7 +103,7 @@
 ## 5. 成员 C 详细实施步骤（RTOS 架构、纯 C 状态机单测与交互）
 
 ### Step C1：复核主机测试环境与设计扩展状态机（第 1 周前半，纯 PC）
-- 按 [README.md](file:///c:/Users/curry/Desktop/AntigravityCode/智能鱼缸/README.md) 跑通现有 64 项主机测试。
+- 按 [README.md](../README.md) 跑通现有 64 项主机测试。
 - 绘制扩展状态机转移表：新增 `WATER_CHANGE`（TDS 超阈值自动“先排后补”）、`FEEDING`（停循环泵 → CAN 定量投加 → 恢复）、`MAINTENANCE`（维护暂停所有自动输出）状态。
 
 ### Step C2：纯 C 扩展状态机与 85+ 项主机单元测试（第 1 周后半，纯 PC）
@@ -111,7 +111,7 @@
 - 在 `tests/host/test_state_machine.c` 补充新状态与新故障测试用例，确保 `ctest` **≥ 85 项用例 0 失败**。
 
 ### Step C3：编写 FreeRTOS 任务编排与串口 CLI（第 2 周前半，纯 PC 编写）
-- `SYS_UI/sensor_tasks.c`：使用 `vTaskDelayUntil` 周期调用 [sensors_act_if.h](file:///c:/Users/curry/Desktop/AntigravityCode/智能鱼缸/firmware/main_f407/IF/sensors_act_if.h)，投递 `xSensorQueue` 并统计丢包数。
+- `SYS_UI/sensor_tasks.c`：使用 `vTaskDelayUntil` 周期调用 [sensors_act_if.h](../firmware/main_f407/IF/sensors_act_if.h)，投递 `xSensorQueue` 并统计丢包数。
 - `SYS_UI/control_task.c`：同时消费传感器队列、命令队列及 `sys_post_async_event()` 异步事件，集成 `manual_watchdog`（手动模式 15 s 无命令自动退出），通过 `status_mutex` 发布全局状态快照；接入 `motor_can_if.h` 完成 `FEEDING` 联动。
 - `SYS_UI/diag_task.c`：配置 `IWDG` 独立看门狗，利用 `EventGroup` 收集各核心任务心跳 bit 后再喂狗，定时打印任务栈高水位。
 - `SYS_UI/cli_task.c`：解析 `USART1` 命令行（`status`、`mode auto/manual/maint`、`pump fill/drain on/off`、`feed <ml>`、`wave <lpm>`、`ack`、`set tds <ppm>`）。

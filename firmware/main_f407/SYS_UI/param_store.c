@@ -26,7 +26,7 @@
 #define DEFAULT_TEMP_LOW_C      24.0f
 #define DEFAULT_TEMP_TARGET_C   26.0f
 #define DEFAULT_TDS_CHANGE_PPM  400.0f
-#define DEFAULT_CIRC_FLOW_LPM   1.5f
+#define DEFAULT_CIRC_FLOW_LPM   0.7f
 #define DEFAULT_LEVEL_FULL_CM   8.0f
 #define DEFAULT_LEVEL_TARGET_CM 14.0f
 #define DEFAULT_LEVEL_EMPTY_CM  25.0f
@@ -89,8 +89,8 @@ static bool params_are_valid(const system_params_t *p)
     if (p->tds_change_ppm < 50.0f || p->tds_change_ppm > 2000.0f) {
         return false;
     }
-    /* 与成员 A 底层限幅对齐：385 泵 + YF-S401 线性区间 0.3 ~ 2.0 L/min */
-    if (p->circ_flow_lpm < 0.3f || p->circ_flow_lpm > 2.0f) {
+    /* 与成员 A 底层限幅对齐：385 泵安全闭环区间 0.4 ~ 1.0 L/min */
+    if (p->circ_flow_lpm < 0.399f || p->circ_flow_lpm > 1.001f) {
         return false;
     }
     /* 避开 HC-SR04 2cm 盲区，满足 full < target < empty，且手动区间 full+1 < empty-1 */
