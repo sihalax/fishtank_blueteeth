@@ -1171,8 +1171,8 @@
       <tvExp>0</tvExp>
       <tvExpOptDlg>0</tvExpOptDlg>
       <bDave2>0</bDave2>
-      <PathWithFileName>..\..\BSP\bsp_uart.c</PathWithFileName>
-      <FilenameWithoutPath>bsp_uart.c</FilenameWithoutPath>
+      <PathWithFileName>.\bsp_test_uart.c</PathWithFileName>
+      <FilenameWithoutPath>bsp_test_uart.c</FilenameWithoutPath>
       <RteFlg>0</RteFlg>
       <bShared>0</bShared>
     </File>
@@ -1183,8 +1183,8 @@
       <tvExp>0</tvExp>
       <tvExpOptDlg>0</tvExpOptDlg>
       <bDave2>0</bDave2>
-      <PathWithFileName>..\..\BSP\bsp_uart.h</PathWithFileName>
-      <FilenameWithoutPath>bsp_uart.h</FilenameWithoutPath>
+      <PathWithFileName>.\bsp_test_uart.h</PathWithFileName>
+      <FilenameWithoutPath>bsp_test_uart.h</FilenameWithoutPath>
       <RteFlg>0</RteFlg>
       <bShared>0</bShared>
     </File>
