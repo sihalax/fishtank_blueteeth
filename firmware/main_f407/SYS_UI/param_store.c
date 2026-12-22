@@ -27,6 +27,9 @@
 #define DEFAULT_TEMP_TARGET_C   26.0f
 #define DEFAULT_TDS_CHANGE_PPM  400.0f
 #define DEFAULT_CIRC_FLOW_LPM   1.5f
+#define DEFAULT_LEVEL_FULL_CM   8.0f
+#define DEFAULT_LEVEL_TARGET_CM 14.0f
+#define DEFAULT_LEVEL_EMPTY_CM  25.0f
 
 /* 标准 CRC16-MODBUS（多项式 0xA001，初值 0xFFFF） */
 static uint16_t calc_crc16_modbus(const uint8_t *data, size_t len)
@@ -58,18 +61,23 @@ static uint16_t params_calc_crc(const system_params_t *p)
 static void params_fill_defaults(system_params_t *out)
 {
     memset(out, 0, sizeof(*out));
-    out->temp_low_c     = DEFAULT_TEMP_LOW_C;
-    out->temp_target_c  = DEFAULT_TEMP_TARGET_C;
-    out->tds_change_ppm = DEFAULT_TDS_CHANGE_PPM;
-    out->circ_flow_lpm  = DEFAULT_CIRC_FLOW_LPM;
-    out->crc16          = params_calc_crc(out);
+    out->temp_low_c      = DEFAULT_TEMP_LOW_C;
+    out->temp_target_c   = DEFAULT_TEMP_TARGET_C;
+    out->tds_change_ppm  = DEFAULT_TDS_CHANGE_PPM;
+    out->circ_flow_lpm   = DEFAULT_CIRC_FLOW_LPM;
+    out->level_full_cm   = DEFAULT_LEVEL_FULL_CM;
+    out->level_target_cm = DEFAULT_LEVEL_TARGET_CM;
+    out->level_empty_cm  = DEFAULT_LEVEL_EMPTY_CM;
+    out->crc16           = params_calc_crc(out);
 }
 
 /* 检查参数是否在合理物理范围内（防 NaN / 全 0 / 越界值） */
 static bool params_are_valid(const system_params_t *p)
 {
     if (!isfinite(p->temp_low_c) || !isfinite(p->temp_target_c) ||
-        !isfinite(p->tds_change_ppm) || !isfinite(p->circ_flow_lpm)) {
+        !isfinite(p->tds_change_ppm) || !isfinite(p->circ_flow_lpm) ||
+        !isfinite(p->level_full_cm) || !isfinite(p->level_target_cm) ||
+        !isfinite(p->level_empty_cm)) {
         return false;
     }
     if (p->temp_low_c < 10.0f || p->temp_low_c > 35.0f) {
@@ -82,6 +90,14 @@ static bool params_are_valid(const system_params_t *p)
         return false;
     }
     if (p->circ_flow_lpm < 0.1f || p->circ_flow_lpm > 10.0f) {
+        return false;
+    }
+    /* 避开 HC-SR04 2cm 盲区，满足 full < target < empty，且手动区间 full+1 < empty-1 */
+    if (p->level_full_cm < 3.0f ||
+        p->level_full_cm >= p->level_target_cm ||
+        p->level_target_cm >= p->level_empty_cm ||
+        p->level_full_cm + 1.0f >= p->level_empty_cm - 1.0f ||
+        p->level_empty_cm > 100.0f) {
         return false;
     }
     return true;
@@ -107,8 +123,9 @@ void param_store_init(void)
 
     si2c_init();
     (void)param_store_load(&p);
-    printf("[PARAM] boot params: T_low=%.1f T_tgt=%.1f TDS=%.0f flow=%.2f\r\n",
+    printf("[PARAM] boot params: T=%.1f/%.1fC L=%.1f/%.1f/%.1fcm TDS=%.0f flow=%.2f\r\n",
            (double)p.temp_low_c, (double)p.temp_target_c,
+           (double)p.level_full_cm, (double)p.level_target_cm, (double)p.level_empty_cm,
            (double)p.tds_change_ppm, (double)p.circ_flow_lpm);
 }
 
@@ -150,11 +167,14 @@ app_err_t param_store_save(const system_params_t *params)
 
     /* 拷贝一份、补算 CRC16 后再逐字节写入（避开 AT24C02 8 字节页写回绕问题） */
     memset(&copy, 0, sizeof(copy));
-    copy.temp_low_c     = params->temp_low_c;
-    copy.temp_target_c  = params->temp_target_c;
-    copy.tds_change_ppm = params->tds_change_ppm;
-    copy.circ_flow_lpm  = params->circ_flow_lpm;
-    copy.crc16          = params_calc_crc(&copy);
+    copy.temp_low_c      = params->temp_low_c;
+    copy.temp_target_c   = params->temp_target_c;
+    copy.tds_change_ppm  = params->tds_change_ppm;
+    copy.circ_flow_lpm   = params->circ_flow_lpm;
+    copy.level_full_cm   = params->level_full_cm;
+    copy.level_target_cm = params->level_target_cm;
+    copy.level_empty_cm  = params->level_empty_cm;
+    copy.crc16           = params_calc_crc(&copy);
 
     bytes = (const uint8_t *)&copy;
     for (i = 0U; i < (uint16_t)sizeof(copy); i++) {

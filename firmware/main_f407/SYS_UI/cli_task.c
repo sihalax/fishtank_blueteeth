@@ -3,6 +3,7 @@
 
 #include "cli_task.h"
 
+#include "bsp_uart.h"
 #include "control_task.h"
 #include "motor_can_if.h"
 #include "param_store.h"
@@ -154,15 +155,17 @@ static void cli_cmd_ack(void)
 
 static void cli_cmd_set(const char *arg)
 {
-    system_params_t p;
-    float v1 = 0.0f, v2 = 0.0f;
+    system_params_t   p;
+    control_command_t cmd;
+    float v1 = 0.0f, v2 = 0.0f, v3 = 0.0f;
 
     /* 先读出现有参数（若首次空片会自动填默认值） */
     (void)param_store_load(&p);
 
     if (strcmp(arg, "show") == 0) {
-        printf("[PARAM] T_low=%.1fC T_tgt=%.1fC TDS=%.0fppm flow=%.2fL/m\r\n",
+        printf("[PARAM] T=%.1f/%.1fC L=%.1f/%.1f/%.1fcm TDS=%.0fppm flow=%.2fL/m\r\n",
                (double)p.temp_low_c, (double)p.temp_target_c,
+               (double)p.level_full_cm, (double)p.level_target_cm, (double)p.level_empty_cm,
                (double)p.tds_change_ppm, (double)p.circ_flow_lpm);
         return;
     } else if (strncmp(arg, "tds ", 4) == 0 && sscanf(arg + 4, "%f", &v1) == 1) {
@@ -170,16 +173,34 @@ static void cli_cmd_set(const char *arg)
     } else if (strncmp(arg, "temp ", 5) == 0 && sscanf(arg + 5, "%f %f", &v1, &v2) == 2) {
         p.temp_low_c    = v1;
         p.temp_target_c = v2;
+    } else if (strncmp(arg, "level ", 6) == 0 &&
+               sscanf(arg + 6, "%f %f %f", &v1, &v2, &v3) == 3) {
+        p.level_full_cm   = v1;
+        p.level_target_cm = v2;
+        p.level_empty_cm  = v3;
     } else if (strncmp(arg, "flow ", 5) == 0 && sscanf(arg + 5, "%f", &v1) == 1) {
         p.circ_flow_lpm = v1;
     } else {
-        printf("[CLI] usage: set show | set tds <ppm> | set temp <low> <tgt> | set flow <lpm>\r\n");
+        printf("[CLI] usage: set show | set tds <ppm> | set temp <low> <tgt> | "
+               "set level <full> <tgt> <empty> | set flow <lpm>\r\n");
         return;
     }
 
     if (param_store_save(&p) == APP_OK) {
-        printf("[CLI] saved: T_low=%.1f T_tgt=%.1f TDS=%.0f flow=%.2f\r\n",
+        /* 掉电保存成功后，通过命令队列热更新状态机阈值（无需重启即生效） */
+        memset(&cmd, 0, sizeof(cmd));
+        cmd.type                       = CONTROL_COMMAND_SET_THRESHOLDS;
+        cmd.thresholds.level_full_cm   = p.level_full_cm;
+        cmd.thresholds.level_target_cm = p.level_target_cm;
+        cmd.thresholds.level_empty_cm  = p.level_empty_cm;
+        cmd.thresholds.temp_low_c      = p.temp_low_c;
+        cmd.thresholds.temp_target_c   = p.temp_target_c;
+        cmd.thresholds.tds_high_ppm    = p.tds_change_ppm;
+        post_command(&cmd);
+
+        printf("[CLI] saved: T=%.1f/%.1fC L=%.1f/%.1f/%.1fcm TDS=%.0f flow=%.2f\r\n",
                (double)p.temp_low_c, (double)p.temp_target_c,
+               (double)p.level_full_cm, (double)p.level_target_cm, (double)p.level_empty_cm,
                (double)p.tds_change_ppm, (double)p.circ_flow_lpm);
     } else {
         printf("[CLI] save failed (range invalid or EEPROM error)\r\n");
@@ -224,10 +245,8 @@ static void cli_task(void *pvParameters)
 
 void cli_task_init(void)
 {
-    /* TODO 合流后 BSP 补齐 bsp_uart_set_line_callback 时取消注释：
-     * bsp_uart_set_line_callback(cli_uart_line_cb);
-     */
-    (void)cli_uart_line_cb;
+    /* 注册串口行接收回调到 BSP 层（USB CH340 与蓝牙透传模块均可直接触发） */
+    bsp_uart_set_line_callback(cli_uart_line_cb);
 
     BaseType_t ret = xTaskCreate(cli_task, "cli",
                                  CLI_TASK_STACK, NULL, CLI_TASK_PRIO,

@@ -185,9 +185,9 @@ static void refresh_dashboard(void)
     (void)snprintf(raw, sizeof(raw), "LEVEL : %5.1f cm", (double)s.level_cm);
     draw_line_if_dirty(2U, raw, LCD_COLOR_WHITE);
 
-    /* 行 3：TDS 水质（超 400ppm 标黄提醒） */
+    /* 行 3：TDS 水质（超过当前生效的换水阈值标黄提醒） */
     (void)snprintf(raw, sizeof(raw), "TDS   : %5.0f ppm", (double)s.tds_ppm);
-    draw_line_if_dirty(3U, raw, (s.tds_ppm > 400.0f) ? LCD_COLOR_YELLOW : LCD_COLOR_WHITE);
+    draw_line_if_dirty(3U, raw, (s.tds_ppm > s.tds_high_ppm) ? LCD_COLOR_YELLOW : LCD_COLOR_WHITE);
 
     /* 行 4：循环泵实时流速 */
     (void)snprintf(raw, sizeof(raw), "FLOW  : %5.2f L/m", (double)flow_lpm);

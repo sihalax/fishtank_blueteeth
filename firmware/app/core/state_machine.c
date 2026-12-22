@@ -13,15 +13,29 @@
  *   3. 新增 CONTROL_COMMAND_ACK_FAULT 故障确认命令，解决超时锁存只能重启的问题。
  */
 
-#define LEVEL_EMPTY_DISTANCE_CM   25.0f   /* 空缸液位距离阈值（越大水越少） */
-#define LEVEL_FULL_DISTANCE_CM    8.0f    /* 满缸液位距离阈值（越小水越多） */
-#define LEVEL_TARGET_DISTANCE_CM  14.0f   /* 自动补水/排水的目标距离 */
-#define MANUAL_LEVEL_FULL_DISTANCE_CM   9.0f   /* 手动补水上限（比自动 8cm 缩 1cm，防切回自动立刻抽水抵消） */
-#define MANUAL_LEVEL_EMPTY_DISTANCE_CM  24.0f  /* 手动排水下限（比自动 25cm 缩 1cm，防切回自动立刻补水抵消） */
-#define TEMPERATURE_LOW_C         24.0f   /* 触发加热的低温阈值 */
-#define TEMPERATURE_TARGET_C      26.0f   /* 停止加热的目标温度阈值 */
-#define TDS_HIGH_PPM              400.0f  /* TDS 超标触发换水阈值（ppm） */
-#define WATER_CHANGE_DRAIN_TARGET_CM  24.0f  /* 换水排水目标距离（接近空缸） */
+#define LEVEL_EMPTY_DISTANCE_CM   25.0f   /* 默认空缸液位距离阈值（越大水越少） */
+#define LEVEL_FULL_DISTANCE_CM    8.0f    /* 默认满缸液位距离阈值（越小水越多） */
+#define LEVEL_TARGET_DISTANCE_CM  14.0f   /* 默认自动补水/排水的目标距离 */
+#define MANUAL_LEVEL_MARGIN_CM    1.0f    /* 手动/换水边界相对自动线的抗晃动缓冲（cm） */
+#define TEMPERATURE_LOW_C         24.0f   /* 默认触发加热的低温阈值 */
+#define TEMPERATURE_TARGET_C      26.0f   /* 默认停止加热的目标温度阈值 */
+#define TDS_HIGH_PPM              400.0f  /* 默认 TDS 超标触发换水阈值（ppm） */
+
+/* 手动满/空缸界限与换水排水终点均随当前液位阈值自动联动（各留 1cm 缓冲） */
+static float manual_level_full_cm(const state_machine_t *machine)
+{
+    return machine->thresholds.level_full_cm + MANUAL_LEVEL_MARGIN_CM;
+}
+
+static float manual_level_empty_cm(const state_machine_t *machine)
+{
+    return machine->thresholds.level_empty_cm - MANUAL_LEVEL_MARGIN_CM;
+}
+
+static float water_change_drain_target_cm(const state_machine_t *machine)
+{
+    return machine->thresholds.level_empty_cm - MANUAL_LEVEL_MARGIN_CM;
+}
 
 #define FILLING_TIMEOUT_MS        300000U   /* 补水最长允许 5 分钟 */
 #define DRAINING_TIMEOUT_MS       300000U   /* 排水最长允许 5 分钟 */
@@ -324,25 +338,25 @@ static void handle_idle_state(state_machine_t *machine)
     }
 
     /* 液位调节优先级高于加热：避免低水位干烧 */
-    if (machine->level_cm > LEVEL_EMPTY_DISTANCE_CM) {
+    if (machine->level_cm > machine->thresholds.level_empty_cm) {
         set_state(machine, SYSTEM_STATE_FILLING, "level distance above empty threshold");
         return;
     }
 
-    if (machine->level_cm < LEVEL_FULL_DISTANCE_CM) {
+    if (machine->level_cm < machine->thresholds.level_full_cm) {
         set_state(machine, SYSTEM_STATE_DRAINING, "level distance below full threshold");
         return;
     }
 
     /* TDS 超标触发换水（先排后补），优先级高于加热 */
     if (machine->tds_received && machine->tds_valid &&
-        machine->tds_ppm > TDS_HIGH_PPM) {
+        machine->tds_ppm > machine->thresholds.tds_high_ppm) {
         machine->water_change_phase = WATER_CHANGE_PHASE_DRAIN;
         set_state(machine, SYSTEM_STATE_WATER_CHANGE, "TDS exceeds limit, start water change");
         return;
     }
 
-    if (machine->temperature_c < TEMPERATURE_LOW_C && !machine->float_low) {
+    if (machine->temperature_c < machine->thresholds.temp_low_c && !machine->float_low) {
         set_state(machine, SYSTEM_STATE_HEATING, "temperature below low threshold");
         return;
     }
@@ -357,13 +371,13 @@ static void handle_filling_state(state_machine_t *machine)
         return;
     }
 
-    if (machine->level_cm <= LEVEL_TARGET_DISTANCE_CM) {
+    if (machine->level_cm <= machine->thresholds.level_target_cm) {
         set_state(machine, SYSTEM_STATE_IDLE, "fill target level reached");
         return;
     }
 
     APP_LOG("[STATE] Staying in FILLING | level distance %.2f cm above target %.2f cm\n",
-            (double)machine->level_cm, (double)LEVEL_TARGET_DISTANCE_CM);
+            (double)machine->level_cm, (double)machine->thresholds.level_target_cm);
 }
 
 static void handle_draining_state(state_machine_t *machine)
@@ -373,13 +387,13 @@ static void handle_draining_state(state_machine_t *machine)
         return;
     }
 
-    if (machine->level_cm >= LEVEL_TARGET_DISTANCE_CM) {
+    if (machine->level_cm >= machine->thresholds.level_target_cm) {
         set_state(machine, SYSTEM_STATE_IDLE, "drain target level reached");
         return;
     }
 
     APP_LOG("[STATE] Staying in DRAINING | level distance %.2f cm below target %.2f cm\n",
-            (double)machine->level_cm, (double)LEVEL_TARGET_DISTANCE_CM);
+            (double)machine->level_cm, (double)machine->thresholds.level_target_cm);
 }
 
 static void handle_heating_state(state_machine_t *machine)
@@ -390,20 +404,20 @@ static void handle_heating_state(state_machine_t *machine)
     }
 
     /* 超声波低水位或浮球开关触发低水位，立即停机防干烧（软硬双保险） */
-    if (machine->level_cm > LEVEL_EMPTY_DISTANCE_CM || machine->float_low) {
+    if (machine->level_cm > machine->thresholds.level_empty_cm || machine->float_low) {
         set_state(machine, SYSTEM_STATE_IDLE,
                   machine->float_low ? "float switch low, stop heating"
                                      : "water level too low for heating");
         return;
     }
 
-    if (machine->temperature_c >= TEMPERATURE_TARGET_C) {
+    if (machine->temperature_c >= machine->thresholds.temp_target_c) {
         set_state(machine, SYSTEM_STATE_IDLE, "temperature target reached");
         return;
     }
 
     APP_LOG("[STATE] Staying in HEATING | temperature %.2f C below target %.2f C\n",
-            (double)machine->temperature_c, (double)TEMPERATURE_TARGET_C);
+            (double)machine->temperature_c, (double)machine->thresholds.temp_target_c);
 }
 
 static void handle_manual_state(state_machine_t *machine)
@@ -413,9 +427,9 @@ static void handle_manual_state(state_machine_t *machine)
         return;
     }
 
-    /* 手动模式独立水位边界（9~24cm，比自动 8~25cm 各缩 1cm 抗晃动缓冲，撞界停泵留在 MANUAL） */
-    if ((machine->manual_pump == MANUAL_PUMP_FILL && machine->level_cm <= MANUAL_LEVEL_FULL_DISTANCE_CM) ||
-        (machine->manual_pump == MANUAL_PUMP_DRAIN && machine->level_cm >= MANUAL_LEVEL_EMPTY_DISTANCE_CM)) {
+    /* 手动模式独立水位边界（自动线内缩 1cm 抗晃动缓冲，撞界停泵留在 MANUAL） */
+    if ((machine->manual_pump == MANUAL_PUMP_FILL && machine->level_cm <= manual_level_full_cm(machine)) ||
+        (machine->manual_pump == MANUAL_PUMP_DRAIN && machine->level_cm >= manual_level_empty_cm(machine))) {
         machine->manual_pump = MANUAL_PUMP_OFF;
         machine->operation_started_ms = 0U;
         APP_LOG("[STATE] Manual pump stopped at the water level limit\n");
@@ -456,13 +470,13 @@ static void handle_water_change_state(state_machine_t *machine)
 
     if (machine->water_change_phase == WATER_CHANGE_PHASE_DRAIN) {
         /* 排水阶段：脏水排到接近空缸后切换为补水 */
-        if (machine->level_cm >= WATER_CHANGE_DRAIN_TARGET_CM) {
+        if (machine->level_cm >= water_change_drain_target_cm(machine)) {
             machine->water_change_phase = WATER_CHANGE_PHASE_FILL;
             APP_LOG("[STATE] Water change drain done, switching to fill phase\n");
         }
     } else {
         /* 补水阶段：补到目标水位后换水完成 */
-        if (machine->level_cm <= LEVEL_TARGET_DISTANCE_CM) {
+        if (machine->level_cm <= machine->thresholds.level_target_cm) {
             set_state(machine, SYSTEM_STATE_IDLE, "water change completed");
             return;
         }
@@ -564,6 +578,12 @@ app_err_t state_machine_init(state_machine_t *machine, const state_machine_port_
     machine->fill_enabled = false;
     machine->drain_enabled = false;
     machine->heater_enabled = false;
+    machine->thresholds.level_full_cm = LEVEL_FULL_DISTANCE_CM;
+    machine->thresholds.level_target_cm = LEVEL_TARGET_DISTANCE_CM;
+    machine->thresholds.level_empty_cm = LEVEL_EMPTY_DISTANCE_CM;
+    machine->thresholds.temp_low_c = TEMPERATURE_LOW_C;
+    machine->thresholds.temp_target_c = TEMPERATURE_TARGET_C;
+    machine->thresholds.tds_high_ppm = TDS_HIGH_PPM;
 
     APP_LOG("[STATE] Initialized state machine | initial_state=%s\n",
             state_machine_state_to_string(machine->state));
@@ -675,9 +695,10 @@ app_err_t state_machine_process_command(state_machine_t *machine, const control_
     }
     if (command->type != CONTROL_COMMAND_SET_MANUAL_MODE &&
         command->type != CONTROL_COMMAND_SET_PUMP_STATE &&
-        command->type !=  CONTROL_COMMAND_ACK_FAULT &&
+        command->type != CONTROL_COMMAND_ACK_FAULT &&
         command->type != CONTROL_COMMAND_SET_MAINTENANCE_MODE &&
-        command->type != CONTROL_COMMAND_START_FEEDING) {
+        command->type != CONTROL_COMMAND_START_FEEDING &&
+        command->type != CONTROL_COMMAND_SET_THRESHOLDS) {
         return APP_ERR_INVALID_ARG;
     }
     if (command->type == CONTROL_COMMAND_SET_PUMP_STATE &&
@@ -710,6 +731,11 @@ app_err_t state_machine_process_command(state_machine_t *machine, const control_
     if (machine->actuator_fault || machine->operation_timed_out ||
         machine->leak_latched || machine->state == SYSTEM_STATE_ERROR) {
         return APP_ERR_INVALID_STATE;
+    }
+
+    /* 运行时更新阈值（串口 set 命令热生效） */
+    if (command->type == CONTROL_COMMAND_SET_THRESHOLDS) {
+        return state_machine_set_thresholds(machine, &command->thresholds);
     }
 
     /* 维护模式：进入全关，退出回 IDLE（不响应任何传感器） */
@@ -787,10 +813,10 @@ app_err_t state_machine_process_command(state_machine_t *machine, const control_
 
     if (command->enabled) {
         //如果命令启用手动泵，并且当前手动泵状态与命令不同，则更新手动泵状态和操作开始时间
-        if (command->pump == MANUAL_PUMP_FILL && machine->level_cm <= MANUAL_LEVEL_FULL_DISTANCE_CM) {
+        if (command->pump == MANUAL_PUMP_FILL && machine->level_cm <= manual_level_full_cm(machine)) {
             return APP_ERR_INVALID_STATE;
         }
-        if (command->pump == MANUAL_PUMP_DRAIN && machine->level_cm >= MANUAL_LEVEL_EMPTY_DISTANCE_CM) {
+        if (command->pump == MANUAL_PUMP_DRAIN && machine->level_cm >= manual_level_empty_cm(machine)) {
             return APP_ERR_INVALID_STATE;
         }
         if (machine->manual_pump != command->pump) {
@@ -804,6 +830,42 @@ app_err_t state_machine_process_command(state_machine_t *machine, const control_
     }
 
     return apply_state_outputs(machine);
+}
+
+app_err_t state_machine_set_thresholds(
+    state_machine_t *machine,
+    const state_machine_thresholds_t *thresholds)
+{
+    if (machine == NULL || thresholds == NULL) {
+        return APP_ERR_INVALID_ARG;
+    }
+    if (!isfinite(thresholds->level_full_cm) ||
+        !isfinite(thresholds->level_target_cm) ||
+        !isfinite(thresholds->level_empty_cm) ||
+        !isfinite(thresholds->temp_low_c) ||
+        !isfinite(thresholds->temp_target_c) ||
+        !isfinite(thresholds->tds_high_ppm)) {
+        return APP_ERR_INVALID_ARG;
+    }
+    /* 液位合法性：避开 HC-SR04 2cm 盲区，满足 full < target < empty，且手动区间 full+1 < empty-1 */
+    if (thresholds->level_full_cm < 3.0f ||
+        thresholds->level_full_cm >= thresholds->level_target_cm ||
+        thresholds->level_target_cm >= thresholds->level_empty_cm ||
+        thresholds->level_full_cm + MANUAL_LEVEL_MARGIN_CM >=
+            thresholds->level_empty_cm - MANUAL_LEVEL_MARGIN_CM ||
+        thresholds->level_empty_cm > 100.0f) {
+        return APP_ERR_INVALID_ARG;
+    }
+    if (thresholds->temp_low_c < 10.0f || thresholds->temp_low_c > 35.0f ||
+        thresholds->temp_target_c <= thresholds->temp_low_c || thresholds->temp_target_c > 40.0f) {
+        return APP_ERR_INVALID_ARG;
+    }
+    if (thresholds->tds_high_ppm < 50.0f || thresholds->tds_high_ppm > 2000.0f) {
+        return APP_ERR_INVALID_ARG;
+    }
+
+    machine->thresholds = *thresholds;
+    return APP_OK;
 }
 
 app_err_t state_machine_process_async_event(state_machine_t *machine, sys_async_event_t event)
