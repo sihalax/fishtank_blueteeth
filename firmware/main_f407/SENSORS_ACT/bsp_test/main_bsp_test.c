@@ -1,5 +1,5 @@
 #include <stdio.h>
-#include "bsp_uart.h"
+#include "bsp_test_uart.h"
 #include "bsp_led.h"
 #include "bsp_dwt.h"
 #include "bsp_tds.h"
@@ -152,7 +152,7 @@ int main(void)
     bsp_led_init();
     bsp_led_on(BSP_LED_RED);
     SystemCoreClockUpdate();
-    bsp_uart_init(115200U);
+    bsp_test_uart_init(115200U);
     trace("BOOT: main reached\r\n");
 
     sensors_act_init();

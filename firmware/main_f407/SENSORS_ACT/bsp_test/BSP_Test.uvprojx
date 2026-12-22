@@ -411,14 +411,14 @@
               <FilePath>..\..\BSP\bsp_led.h</FilePath>
             </File>
             <File>
-              <FileName>bsp_uart.c</FileName>
+              <FileName>bsp_test_uart.c</FileName>
               <FileType>1</FileType>
-              <FilePath>..\..\BSP\bsp_uart.c</FilePath>
+              <FilePath>.\bsp_test_uart.c</FilePath>
             </File>
             <File>
-              <FileName>bsp_uart.h</FileName>
+              <FileName>bsp_test_uart.h</FileName>
               <FileType>5</FileType>
-              <FilePath>..\..\BSP\bsp_uart.h</FilePath>
+              <FilePath>.\bsp_test_uart.h</FilePath>
             </File>
           </Files>
         </Group>
@@ -999,14 +999,14 @@
               <FilePath>..\..\BSP\bsp_led.h</FilePath>
             </File>
             <File>
-              <FileName>bsp_uart.c</FileName>
+              <FileName>bsp_test_uart.c</FileName>
               <FileType>1</FileType>
-              <FilePath>..\..\BSP\bsp_uart.c</FilePath>
+              <FilePath>.\bsp_test_uart.c</FilePath>
             </File>
             <File>
-              <FileName>bsp_uart.h</FileName>
+              <FileName>bsp_test_uart.h</FileName>
               <FileType>5</FileType>
-              <FilePath>..\..\BSP\bsp_uart.h</FilePath>
+              <FilePath>.\bsp_test_uart.h</FilePath>
             </File>
           </Files>
         </Group>
@@ -1587,14 +1587,14 @@
               <FilePath>..\..\BSP\bsp_led.h</FilePath>
             </File>
             <File>
-              <FileName>bsp_uart.c</FileName>
+              <FileName>bsp_test_uart.c</FileName>
               <FileType>1</FileType>
-              <FilePath>..\..\BSP\bsp_uart.c</FilePath>
+              <FilePath>.\bsp_test_uart.c</FilePath>
             </File>
             <File>
-              <FileName>bsp_uart.h</FileName>
+              <FileName>bsp_test_uart.h</FileName>
               <FileType>5</FileType>
-              <FilePath>..\..\BSP\bsp_uart.h</FilePath>
+              <FilePath>.\bsp_test_uart.h</FilePath>
             </File>
           </Files>
         </Group>
@@ -2175,14 +2175,14 @@
               <FilePath>..\..\BSP\bsp_led.h</FilePath>
             </File>
             <File>
-              <FileName>bsp_uart.c</FileName>
+              <FileName>bsp_test_uart.c</FileName>
               <FileType>1</FileType>
-              <FilePath>..\..\BSP\bsp_uart.c</FilePath>
+              <FilePath>.\bsp_test_uart.c</FilePath>
             </File>
             <File>
-              <FileName>bsp_uart.h</FileName>
+              <FileName>bsp_test_uart.h</FileName>
               <FileType>5</FileType>
-              <FilePath>..\..\BSP\bsp_uart.h</FilePath>
+              <FilePath>.\bsp_test_uart.h</FilePath>
             </File>
           </Files>
         </Group>
@@ -2763,14 +2763,14 @@
               <FilePath>..\..\BSP\bsp_led.h</FilePath>
             </File>
             <File>
-              <FileName>bsp_uart.c</FileName>
+              <FileName>bsp_test_uart.c</FileName>
               <FileType>1</FileType>
-              <FilePath>..\..\BSP\bsp_uart.c</FilePath>
+              <FilePath>.\bsp_test_uart.c</FilePath>
             </File>
             <File>
-              <FileName>bsp_uart.h</FileName>
+              <FileName>bsp_test_uart.h</FileName>
               <FileType>5</FileType>
-              <FilePath>..\..\BSP\bsp_uart.h</FilePath>
+              <FilePath>.\bsp_test_uart.h</FilePath>
             </File>
           </Files>
         </Group>
@@ -3351,14 +3351,14 @@
               <FilePath>..\..\BSP\bsp_led.h</FilePath>
             </File>
             <File>
-              <FileName>bsp_uart.c</FileName>
+              <FileName>bsp_test_uart.c</FileName>
               <FileType>1</FileType>
-              <FilePath>..\..\BSP\bsp_uart.c</FilePath>
+              <FilePath>.\bsp_test_uart.c</FilePath>
             </File>
             <File>
-              <FileName>bsp_uart.h</FileName>
+              <FileName>bsp_test_uart.h</FileName>
               <FileType>5</FileType>
-              <FilePath>..\..\BSP\bsp_uart.h</FilePath>
+              <FilePath>.\bsp_test_uart.h</FilePath>
             </File>
           </Files>
         </Group>
@@ -3939,14 +3939,14 @@
               <FilePath>..\..\BSP\bsp_led.h</FilePath>
             </File>
             <File>
-              <FileName>bsp_uart.c</FileName>
+              <FileName>bsp_test_uart.c</FileName>
               <FileType>1</FileType>
-              <FilePath>..\..\BSP\bsp_uart.c</FilePath>
+              <FilePath>.\bsp_test_uart.c</FilePath>
             </File>
             <File>
-              <FileName>bsp_uart.h</FileName>
+              <FileName>bsp_test_uart.h</FileName>
               <FileType>5</FileType>
-              <FilePath>..\..\BSP\bsp_uart.h</FilePath>
+              <FilePath>.\bsp_test_uart.h</FilePath>
             </File>
           </Files>
         </Group>
