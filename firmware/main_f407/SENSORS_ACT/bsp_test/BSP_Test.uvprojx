@@ -3862,7 +3862,7 @@
             <v6Rtti>0</v6Rtti>
             <VariousControls>
               <MiscControls></MiscControls>
-              <Define>USE_STDPERIPH_DRIVER,STM32F40_41xxx,BSP_B_SAFETY_IO_ENABLED=1,BSP_B_POWER_GPIO_ENABLED=1,BSP_B_ACTUATOR_TEST_ENABLED=1</Define>
+              <Define>USE_STDPERIPH_DRIVER,STM32F40_41xxx,BSP_B_SENSOR_GPIO_ENABLED=1,BSP_B_POWER_GPIO_ENABLED=1,BSP_B_ACTUATOR_TEST_ENABLED=1</Define>
               <Undefine></Undefine>
               <IncludePath>..\..\FWLIB\Inc;..\..\CORE;..\..\USER;..\..\BSP;..\..\IF;..\..\SENSORS_ACT;..\..\..\app;..\..\..\..\common</IncludePath>
             </VariousControls>
