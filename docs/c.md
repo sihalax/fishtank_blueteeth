@@ -324,7 +324,7 @@ docs/                    # 文档（我负责维护 c.md）
 
 ### 3.5 对其他成员的新增要求（待三人同步）
 
-1. **串口接收与蓝牙透传（已补齐 ✅）**：`BSP/bsp_uart.h/.c` 已补齐 `USART1` RXNE 中断攒行 + `bsp_uart_set_line_callback()` 回调注册（NVIC 抢占优先级 `6 ≥ 5`），`cli_task_init()` 已注册 `cli_uart_line_cb`；演示接蓝牙透传模块时拔掉霸天虎 `J80/J81` 跳帽即可。
+1. **串口收发与回调（已补齐 ✅）**：`BSP/bsp_uart.h/.c` 已改用 **`USART3`（`PB10 TX / PB11 RX`，APB1）**，含 RXNE 中断攒行 + `bsp_uart_set_line_callback()` 回调注册（NVIC 抢占优先级 `6 ≥ 5`），`cli_task_init()` 已注册 `cli_uart_line_cb`。
 2. **`wave <lpm>` 语义待定**：暂为占位（`wave: TODO`），造浪/恒流语义待团队讨论后实现。
 
 ---
