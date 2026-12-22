@@ -8,6 +8,7 @@
 #include "semphr.h"
 
 #include "core/state_machine.h"
+#include "motor_can_if.h"
 #include "sys_event_if.h"
 
 /*
@@ -95,5 +96,11 @@ void control_task_init(void);
 
 /* 读取最新状态快照（互斥锁保护，LCD/CLI 任务可安全调用） */
 app_err_t control_task_get_snapshot(status_snapshot_t *out);
+
+/* 设置循环泵期望模式与参数（供 CLI wave 调用；ERROR/MAINTENANCE/FEEDING 下拒绝开启） */
+app_err_t control_task_set_circ_config(circ_pump_mode_t mode,
+                                       float base_lpm,
+                                       float amp_lpm,
+                                       uint32_t period_ms);
 
 #endif /* CONTROL_TASK_H */

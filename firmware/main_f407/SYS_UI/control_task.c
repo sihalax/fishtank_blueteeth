@@ -32,8 +32,20 @@ TaskHandle_t xCliTaskHandle     = NULL;
 TaskHandle_t xDiagTaskHandle    = NULL;
 TaskHandle_t xLcdTaskHandle     = NULL;
 
-/* 循环泵默认恒流目标流速（L/min），后续可接入参数存储或 wave 命令 */
-#define DEFAULT_CIRC_FLOW_LPM  1.0f
+/* 循环泵期望配置（默认恒流由 EEPROM 加载，CLI wave 更新，喂食结束后自动恢复） */
+typedef struct {
+    circ_pump_mode_t mode;
+    float            base_lpm;
+    float            amp_lpm;
+    uint32_t         period_ms;
+} circ_pump_cfg_t;
+
+static circ_pump_cfg_t g_circ_cfg = {
+    .mode      = CIRC_PUMP_MODE_CONST,
+    .base_lpm  = 1.0f,
+    .amp_lpm   = 0.4f,
+    .period_ms = 8000U
+};
 
 /* 状态机实例与对外快照（快照由 xStatusMutex 保护） */
 static state_machine_t   g_machine;
@@ -124,6 +136,56 @@ app_err_t control_task_get_snapshot(status_snapshot_t *out)
     return APP_OK;
 }
 
+/* 将期望配置下发给成员 A 的循环泵 PID 模块 */
+static void apply_circ_pump_config(const circ_pump_cfg_t *cfg)
+{
+    if (cfg->mode == CIRC_PUMP_MODE_WAVE) {
+        circ_pump_set_wave_params(cfg->base_lpm, cfg->amp_lpm, cfg->period_ms);
+        circ_pump_set_mode(CIRC_PUMP_MODE_WAVE, cfg->base_lpm);
+    } else if (cfg->mode == CIRC_PUMP_MODE_CONST) {
+        circ_pump_set_mode(CIRC_PUMP_MODE_CONST, cfg->base_lpm);
+    } else {
+        circ_pump_set_mode(CIRC_PUMP_MODE_OFF, 0.0f);
+    }
+}
+
+app_err_t control_task_set_circ_config(circ_pump_mode_t mode,
+                                       float base_lpm,
+                                       float amp_lpm,
+                                       uint32_t period_ms)
+{
+    status_snapshot_t s;
+    circ_pump_cfg_t   cfg;
+
+    /* 处于故障/维护/喂食态时禁止通过 CLI 强行开启循环泵（停泵始终允许） */
+    if (mode != CIRC_PUMP_MODE_OFF) {
+        if (control_task_get_snapshot(&s) != APP_OK) {
+            return APP_FAIL;
+        }
+        if (s.state == SYSTEM_STATE_ERROR ||
+            s.state == SYSTEM_STATE_MAINTENANCE ||
+            s.state == SYSTEM_STATE_FEEDING) {
+            return APP_ERR_INVALID_STATE;
+        }
+    }
+
+    cfg.mode      = mode;
+    cfg.base_lpm  = base_lpm;
+    cfg.amp_lpm   = amp_lpm;
+    cfg.period_ms = period_ms;
+
+    if (xStatusMutex != NULL &&
+        xSemaphoreTake(xStatusMutex, pdMS_TO_TICKS(10U)) == pdPASS) {
+        g_circ_cfg = cfg;
+        xSemaphoreGive(xStatusMutex);
+    } else {
+        g_circ_cfg = cfg;
+    }
+
+    apply_circ_pump_config(&cfg);
+    return APP_OK;
+}
+
 /* ---- 状态切换边沿联动：只在状态变化时执行一次外部动作 ---- */
 
 static void handle_state_transition(system_state_t prev, system_state_t cur)
@@ -132,12 +194,12 @@ static void handle_state_transition(system_state_t prev, system_state_t cur)
         return;
     }
 
-    /* 1. 刚离开 FEEDING：异常退出先保险停投加；正常回 IDLE 则恢复循环泵 */
+    /* 1. 刚离开 FEEDING：异常退出先保险停投加；正常回 IDLE 则恢复上次循环泵配置 */
     if (prev == SYSTEM_STATE_FEEDING) {
         if (cur != SYSTEM_STATE_IDLE) {
             (void)can_master_stop_dosing();
         } else {
-            circ_pump_set_mode(CIRC_PUMP_MODE_CONST, DEFAULT_CIRC_FLOW_LPM);
+            apply_circ_pump_config(&g_circ_cfg);
         }
     }
 
@@ -199,6 +261,7 @@ void control_task_init(void)
     th.temp_target_c   = p.temp_target_c;
     th.tds_high_ppm    = p.tds_change_ppm;
     (void)state_machine_set_thresholds(&g_machine, &th);
+    g_circ_cfg.base_lpm = p.circ_flow_lpm;
 
     BaseType_t ret = xTaskCreate(control_task, "control",
                                  CONTROL_TASK_STACK, NULL, CONTROL_TASK_PRIO,
