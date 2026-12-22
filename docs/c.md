@@ -325,7 +325,7 @@ docs/                    # 文档（我负责维护 c.md）
 ### 3.5 对其他成员的新增要求（待三人同步）
 
 1. **串口收发与回调（已补齐 ✅）**：`BSP/bsp_uart.h/.c` 已改用 **`USART3`（`PB10 TX / PB11 RX`，APB1）**，含 RXNE 中断攒行 + `bsp_uart_set_line_callback()` 回调注册（NVIC 抢占优先级 `6 ≥ 5`），`cli_task_init()` 已注册 `cli_uart_line_cb`。
-2. **`wave <lpm>` 语义待定**：暂为占位（`wave: TODO`），造浪/恒流语义待团队讨论后实现。
+2. **`wave` 命令（已与成员 A 对齐并实现 ✅）**：支持 `wave off`、`wave on`（默认 `1.0 ± 0.4 L/min, 8000ms`）、`wave const <0.3~2.0>`、`wave <base> <amp> <1000~60000ms>`（校验波谷 `≥ 0.3`、波峰 `≤ 2.0`），`param_store.c` 流速范围同步收紧至 `0.3 ~ 2.0 L/min`，且喂食结束后自动恢复上次循环泵配置。
 
 ---
 

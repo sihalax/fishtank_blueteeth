@@ -139,10 +139,84 @@ static void cli_cmd_feed(const char *arg)
     post_command(&cmd);
 }
 
+/* 循环泵/造浪物理范围（与成员 A pump_pid.c 底层限幅对齐） */
+#define WAVE_FLOW_MIN_LPM     0.3f
+#define WAVE_FLOW_MAX_LPM     2.0f
+#define WAVE_PERIOD_MIN_MS    1000U
+#define WAVE_PERIOD_MAX_MS    60000U
+#define WAVE_DEFAULT_BASE_LPM 1.0f
+#define WAVE_DEFAULT_AMP_LPM  0.4f
+#define WAVE_DEFAULT_PERIOD   8000U
+
 static void cli_cmd_wave(const char *arg)
 {
-    (void)arg;
-    printf("[CLI] wave: TODO (造浪/恒流语义待团队讨论)\r\n");
+    float    base = 0.0f;
+    float    amp  = 0.0f;
+    unsigned int period = 0U;
+    app_err_t    err;
+
+    /* 1. 停泵：wave off 或 wave 0 */
+    if (strcmp(arg, "off") == 0 || strcmp(arg, "0") == 0) {
+        (void)control_task_set_circ_config(CIRC_PUMP_MODE_OFF, 0.0f, 0.0f, 0U);
+        printf("[CLI] circ pump: OFF\r\n");
+        return;
+    }
+
+    /* 2. 默认正弦造浪：wave on (1.0 ± 0.4 L/min, 8000ms) */
+    if (strcmp(arg, "on") == 0) {
+        err = control_task_set_circ_config(CIRC_PUMP_MODE_WAVE,
+                                           WAVE_DEFAULT_BASE_LPM,
+                                           WAVE_DEFAULT_AMP_LPM,
+                                           WAVE_DEFAULT_PERIOD);
+        if (err == APP_OK) {
+            printf("[CLI] wave: ON base=%.2f amp=%.2f period=%ums\r\n",
+                   (double)WAVE_DEFAULT_BASE_LPM, (double)WAVE_DEFAULT_AMP_LPM,
+                   (unsigned int)WAVE_DEFAULT_PERIOD);
+        } else {
+            printf("[CLI] wave rejected (busy/fault state)\r\n");
+        }
+        return;
+    }
+
+    /* 3. 恒流模式：wave const <lpm> (0.3 ~ 2.0 L/min) */
+    if (strncmp(arg, "const ", 6) == 0 && sscanf(arg + 6, "%f", &base) == 1) {
+        if (base < WAVE_FLOW_MIN_LPM || base > WAVE_FLOW_MAX_LPM) {
+            printf("[CLI] const range: %.1f ~ %.1f L/min\r\n",
+                   (double)WAVE_FLOW_MIN_LPM, (double)WAVE_FLOW_MAX_LPM);
+            return;
+        }
+        err = control_task_set_circ_config(CIRC_PUMP_MODE_CONST, base, 0.0f, 0U);
+        if (err == APP_OK) {
+            printf("[CLI] circ pump: CONST %.2f L/min\r\n", (double)base);
+        } else {
+            printf("[CLI] wave rejected (busy/fault state)\r\n");
+        }
+        return;
+    }
+
+    /* 4. 自定义正弦造浪：wave <base> <amp> <period_ms> */
+    if (sscanf(arg, "%f %f %u", &base, &amp, &period) == 3) {
+        if (amp <= 0.0f ||
+            (base - amp) < WAVE_FLOW_MIN_LPM ||
+            (base + amp) > WAVE_FLOW_MAX_LPM ||
+            period < WAVE_PERIOD_MIN_MS ||
+            period > WAVE_PERIOD_MAX_MS) {
+            printf("[CLI] wave limits: base-amp>=%.1f, base+amp<=%.1f, period %u~%ums\r\n",
+                   (double)WAVE_FLOW_MIN_LPM, (double)WAVE_FLOW_MAX_LPM,
+                   (unsigned int)WAVE_PERIOD_MIN_MS, (unsigned int)WAVE_PERIOD_MAX_MS);
+            return;
+        }
+        err = control_task_set_circ_config(CIRC_PUMP_MODE_WAVE, base, amp, (uint32_t)period);
+        if (err == APP_OK) {
+            printf("[CLI] wave: base=%.2f amp=%.2f period=%ums\r\n",
+                   (double)base, (double)amp, period);
+        } else {
+            printf("[CLI] wave rejected (busy/fault state)\r\n");
+        }
+        return;
+    }
+
+    printf("[CLI] usage: wave off | wave on | wave const <0.3~2.0> | wave <base> <amp> <ms>\r\n");
 }
 
 static void cli_cmd_ack(void)

@@ -89,7 +89,8 @@ static bool params_are_valid(const system_params_t *p)
     if (p->tds_change_ppm < 50.0f || p->tds_change_ppm > 2000.0f) {
         return false;
     }
-    if (p->circ_flow_lpm < 0.1f || p->circ_flow_lpm > 10.0f) {
+    /* 与成员 A 底层限幅对齐：385 泵 + YF-S401 线性区间 0.3 ~ 2.0 L/min */
+    if (p->circ_flow_lpm < 0.3f || p->circ_flow_lpm > 2.0f) {
         return false;
     }
     /* 避开 HC-SR04 2cm 盲区，满足 full < target < empty，且手动区间 full+1 < empty-1 */
