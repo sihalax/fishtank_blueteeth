@@ -187,7 +187,7 @@ void bsp_uart_init(uint32_t baudrate)
                  GPIO_Pin_10 | GPIO_Pin_11,
                  GPIO_AF_USART3,
                  (uint8_t)USART3_IRQn,
-                 baudrate);
+                 BSP_UART_U3_BAUDRATE);
 #endif
 
     if (s_uart_tx_mutex == NULL) {

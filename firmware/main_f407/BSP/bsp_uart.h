@@ -10,11 +10,16 @@
  *   BSP_UART_DUAL_MODE == 1U : USART1 与 USART3 同时使能作 CLI 串口。
  */
 #ifndef BSP_UART_DUAL_MODE
-#define BSP_UART_DUAL_MODE 0U
+#define BSP_UART_DUAL_MODE 1U
 #endif
 
 #ifndef BSP_UART_PORT
 #define BSP_UART_PORT      1U
+#endif
+
+/* USART3 (HC-05 蓝牙) 波特率：推荐 AT 改为 115200；若不改 AT 直接用出厂默认，改为 9600U */
+#ifndef BSP_UART_U3_BAUDRATE
+#define BSP_UART_U3_BAUDRATE 115200U
 #endif
 
 /* 单行接收缓冲区最大字节数（含末尾 '\0'），与 CLI 行队列元素大小对齐 */

@@ -261,24 +261,44 @@ static void check_scheduled_feeding(uint8_t h, uint8_t m, uint8_t s)
     }
 }
 
+/* 需暂停循环泵的状态集合：喂食（防冲散饲料）、维护、故障 */
+static bool is_circ_paused_state(system_state_t st)
+{
+    return (st == SYSTEM_STATE_FEEDING ||
+            st == SYSTEM_STATE_MAINTENANCE ||
+            st == SYSTEM_STATE_ERROR);
+}
+
+/* 加锁读取期望配置并恢复循环泵输出（若用户设为 OFF 则保持停机） */
+static void restore_circ_pump_config(void)
+{
+    circ_pump_cfg_t cfg;
+
+    if (xStatusMutex != NULL &&
+        xSemaphoreTake(xStatusMutex, pdMS_TO_TICKS(10U)) == pdPASS) {
+        cfg = g_circ_cfg;
+        xSemaphoreGive(xStatusMutex);
+    } else {
+        cfg = g_circ_cfg;
+    }
+
+    apply_circ_pump_config(&cfg);
+}
+
 /* ---- 状态切换边沿联动：只在状态变化时执行一次外部动作 ---- */
 
-static void handle_state_transition(system_state_t prev, system_state_t cur)
+static void handle_state_transition(system_state_t prev, system_state_t cur, bool *circ_started)
 {
     if (prev == cur) {
         return;
     }
 
-    /* 1. 刚离开 FEEDING：异常退出先保险停投加；正常回 IDLE 则恢复上次循环泵配置 */
-    if (prev == SYSTEM_STATE_FEEDING) {
-        if (cur != SYSTEM_STATE_IDLE) {
-            (void)can_master_stop_dosing();
-        } else {
-            apply_circ_pump_config(&g_circ_cfg);
-        }
+    /* 1. 刚离开 FEEDING 且非正常回 IDLE：保险停止蠕动泵 */
+    if (prev == SYSTEM_STATE_FEEDING && cur != SYSTEM_STATE_IDLE) {
+        (void)can_master_stop_dosing();
     }
 
-    /* 2. 刚进入 FEEDING：暂停循环泵防冲散饲料，再通过 CAN 下发定量投加 */
+    /* 2. 刚进入 FEEDING：暂停循环泵防冲散饲料，再启动定量投加 */
     if (cur == SYSTEM_STATE_FEEDING) {
         circ_pump_set_mode(CIRC_PUMP_MODE_OFF, 0.0f);
         if (can_master_start_dosing(g_machine.feeding_volume_tenth_ml) != APP_OK) {
@@ -286,11 +306,21 @@ static void handle_state_transition(system_state_t prev, system_state_t cur)
             (void)state_machine_process_async_event(&g_machine, ASYNC_EVENT_DOSE_FAULT);
             return;
         }
+        return;
     }
 
-    /* 3. 刚进入 ERROR 或 MAINTENANCE：安全兜底，停掉循环泵 */
-    if (cur == SYSTEM_STATE_ERROR || cur == SYSTEM_STATE_MAINTENANCE) {
+    /* 3. 刚进入 ERROR 或 MAINTENANCE：安全兜底，停掉循环泵（保留 g_circ_cfg） */
+    if (is_circ_paused_state(cur)) {
         circ_pump_set_mode(CIRC_PUMP_MODE_OFF, 0.0f);
+        return;
+    }
+
+    /* 4. 从暂停区（FEEDING/MAINTENANCE/ERROR）切回运行区：自动按记忆配置恢复循环泵 */
+    if (is_circ_paused_state(prev) && !g_machine.pump_dry_run) {
+        restore_circ_pump_config();
+        if (circ_started != NULL) {
+            *circ_started = true;
+        }
     }
 }
 
@@ -303,9 +333,10 @@ static void handle_state_transition(system_state_t prev, system_state_t cur)
 static void control_task(void *pvParameters)
 {
     (void)pvParameters;
-    TickType_t     last_wake     = xTaskGetTickCount(); /* 记下"上次醒来"的时刻 */
-    system_state_t prev_state    = g_machine.state;     /* 记住上一周期的状态，用于边沿检测 */
-    uint8_t        flow_ok_ticks = 0U;                  /* 检测到有效流量的连续周期计数 */
+    TickType_t     last_wake         = xTaskGetTickCount(); /* 记下"上次醒来"的时刻 */
+    system_state_t prev_state        = g_machine.state;     /* 记住上一周期的状态，用于边沿检测 */
+    uint8_t        flow_ok_ticks     = 0U;                  /* 检测到有效流量的连续周期计数 */
+    bool           circ_boot_started = false;               /* 上电首次进入正常态自动启动标志 */
 
     for (;;) {
         uint8_t rtc_h = 0U, rtc_m = 0U, rtc_s = 0U;
@@ -337,8 +368,17 @@ static void control_task(void *pvParameters)
         check_scheduled_feeding(rtc_h, rtc_m, rtc_s);
 
         /* 状态若发生变化，执行外部联动（停/恢复循环泵、启停本地蠕动泵） */
-        handle_state_transition(prev_state, g_machine.state);
+        handle_state_transition(prev_state, g_machine.state, &circ_boot_started);
         prev_state = g_machine.state;
+
+        /* 上电首次进入安全运行态（关键传感器有效且无干转）：按记忆配置自动启动循环泵 */
+        if (!circ_boot_started &&
+            !is_circ_paused_state(g_machine.state) &&
+            g_machine.level_valid && g_machine.temperature_valid &&
+            !g_machine.pump_dry_run) {
+            circ_boot_started = true;
+            restore_circ_pump_config();
+        }
 
         publish_snapshot(rtc_h, rtc_m, rtc_s);
 

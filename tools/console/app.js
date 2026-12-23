@@ -12,6 +12,9 @@
     f407WriteQueue: Promise.resolve(),
     f407ReadLoopDone: null,
 
+    nativeBtConnected: false,
+    nativeBtName: "",
+
     statusPollTimer: null,
     silentStatusPending: 0,
     manualStatusWanted: 0,
@@ -238,7 +241,20 @@
     return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
   }
 
+  function isNativeBtApp() {
+    return Boolean(window.AndroidBT);
+  }
+
+  function isTransportConnected() {
+    return isNativeBtApp() ? state.nativeBtConnected : Boolean(state.f407Port);
+  }
+
   function checkSerialSupport() {
+    if (isNativeBtApp()) {
+      el.compatBanner.classList.add("hidden");
+      if (el.f407Baud) el.f407Baud.classList.add("hidden");
+      return true;
+    }
     if (!window.isSecureContext) {
       el.compatBanner.textContent =
         "当前页面未运行在安全本地地址下，请通过工具目录的「启动智能鱼缸控制台.bat」打开（http://127.0.0.1:18080）以启用串口直连，或先点击右侧「演示模式」。";
@@ -255,17 +271,28 @@
     return true;
   }
 
-  /* ==================== F407 USART1 串口连接与防 BOOT0 处理 ==================== */
+  /* ==================== F407 串口 / Android 经典蓝牙连接 ==================== */
 
   function updateConnectionUI() {
-    const connected = Boolean(state.f407Port);
+    const connected = isTransportConnected();
+    const nativeMode = isNativeBtApp();
     el.f407Dot.className = "conn-dot" + (connected ? " online" : state.demoMode ? " demo" : "");
     el.f407StatusText.textContent = connected
-      ? "F407 已连接"
+      ? nativeMode
+        ? `蓝牙已连: ${state.nativeBtName || "HC-05"}`
+        : "F407 已连接"
       : state.demoMode
       ? "演示模拟中"
+      : nativeMode
+      ? "蓝牙未连接"
       : "F407 未连接";
-    el.btnConnectF407.textContent = connected ? "断开 F407" : "连接 F407 串口";
+    el.btnConnectF407.textContent = connected
+      ? nativeMode
+        ? "断开蓝牙"
+        : "断开 F407"
+      : nativeMode
+      ? "连接蓝牙 (HC-05)"
+      : "连接 F407 串口";
     el.btnConnectF407.className = connected ? "btn btn-danger-soft" : "btn btn-primary";
   }
 
@@ -312,6 +339,15 @@
   }
 
   async function connectF407() {
+    if (isNativeBtApp()) {
+      if (state.nativeBtConnected) {
+        window.AndroidBT.disconnect();
+      } else {
+        if (state.demoMode) toggleDemoMode(false);
+        window.AndroidBT.pickAndConnect();
+      }
+      return;
+    }
     if (state.f407Port) {
       await disconnectF407();
       return;
@@ -471,10 +507,17 @@
   }
 
   function sendSilentF407Query(cmd) {
-    if (!state.f407Port || !state.f407Writer) return;
+    if (!isTransportConnected()) return;
     if (cmd === "status") {
       state.silentStatusPending += 1;
     }
+    if (isNativeBtApp()) {
+      try {
+        window.AndroidBT.send(cmd + "\r\n");
+      } catch (_) {}
+      return;
+    }
+    if (!state.f407Writer) return;
     const encoded = new TextEncoder().encode(cmd + "\r\n");
     writeF407Bytes(encoded).catch(() => {});
   }
@@ -496,14 +539,23 @@
       return;
     }
 
-    if (!state.f407Port || !state.f407Writer) {
-      showToast("请先连接 F407 串口，或点击右上角「演示模式」体验");
+    if (!isTransportConnected() || (!isNativeBtApp() && !state.f407Writer)) {
+      showToast(
+        isNativeBtApp()
+          ? "请先点击顶部「连接蓝牙 (HC-05)」或「演示模式」"
+          : "请先连接 F407 串口，或点击右上角「演示模式」体验"
+      );
       return;
     }
 
     try {
-      await writeF407Bytes(encoded);
-      recordTxHistory("F407", cmd, eolType, encoded.byteLength);
+      if (isNativeBtApp()) {
+        window.AndroidBT.send(fullStr);
+        recordTxHistory("BT", cmd, eolType, encoded.byteLength);
+      } else {
+        await writeF407Bytes(encoded);
+        recordTxHistory("F407", cmd, eolType, encoded.byteLength);
+      }
 
       if (
         cmd.startsWith("mode ") ||
@@ -1316,6 +1368,46 @@
       showToast("已导出接收区日志 (.txt)");
     });
   }
+
+  /* ==================== Android WebView 经典蓝牙桥接回调 ==================== */
+
+  window.__fishTankNative = {
+    onState(connected, deviceName) {
+      state.nativeBtConnected = Boolean(connected);
+      state.nativeBtName = deviceName || "";
+      clearInterval(state.statusPollTimer);
+      state.statusPollTimer = null;
+      state.silentStatusPending = 0;
+      state.manualStatusWanted = 0;
+      state.lastStatusSignature = "";
+      updateConnectionUI();
+
+      if (state.nativeBtConnected) {
+        soundEngine.play("connect");
+        showToast(`蓝牙已连接: ${state.nativeBtName || "HC-05"}`);
+        setTimeout(() => sendSilentF407Query("status"), 300);
+        setTimeout(() => sendSilentF407Query("set show"), 650);
+        setTimeout(() => sendSilentF407Query("time"), 950);
+        state.statusPollTimer = setInterval(() => {
+          if (state.nativeBtConnected && state.silentStatusPending < 2) {
+            sendSilentF407Query("status");
+          }
+        }, 2500);
+      } else {
+        showToast("蓝牙已断开");
+      }
+    },
+    onLine(line, byteLen) {
+      state.rxBytes += Number(byteLen) || String(line || "").length;
+      el.rxBytes.textContent = String(state.rxBytes);
+      if (line && line.length > 0) {
+        handleF407RxLine(line);
+      }
+    },
+    onToast(msg) {
+      if (msg) showToast(String(msg));
+    }
+  };
 
   checkSerialSupport();
   setupGlobalClickSounds();

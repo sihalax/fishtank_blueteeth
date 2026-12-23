@@ -346,10 +346,11 @@ static void refresh_dashboard(void)
 
         for (i = 0U; i < FEED_SCHED_SLOTS; i++) {
             if (s.sched[i].enabled != 0U) {
+                enabled_cnt++;
                 uint16_t slot_m = (uint16_t)s.sched[i].hour * 60U + (uint16_t)s.sched[i].min;
                 uint16_t delta  = (slot_m >= now_m) ? (uint16_t)(slot_m - now_m)
                                                     : (uint16_t)(1440U - now_m + slot_m);
-                enabled_cnt++;
+                
                 if (delta < best_delta) {
                     best_delta = delta;
                     next_idx   = i;

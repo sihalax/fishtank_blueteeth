@@ -1,0 +1,39 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.fishtank.controller'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId "com.fishtank.controller"
+        minSdk 24
+        targetSdk 34
+        versionCode 1
+        versionName "1.0.0"
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+/* 构建前自动把 tools/console/ 同步到 APK 的 assets/console/，保证电脑端与手机端同源 */
+tasks.register('syncConsoleAssets', Copy) {
+    from("${projectDir}/../../console") {
+        include 'index.html', 'styles.css', 'app.js'
+    }
+    into("${projectDir}/src/main/assets/console")
+}
+
+tasks.named('preBuild') {
+    dependsOn('syncConsoleAssets')
+}
