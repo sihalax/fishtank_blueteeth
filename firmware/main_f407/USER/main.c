@@ -8,7 +8,7 @@
 #include "bsp_uart.h"
 #include "bsp_flow.h"
 #include "pump_pid.h"
-#include "can_master.h"
+#include "motor_can_if.h"
 #include "sys_event_if.h"
 
 /*
@@ -180,3 +180,4 @@ int main(void)
     for (;;) {
     }
 }
+

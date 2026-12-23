@@ -341,7 +341,7 @@
               <MiscControls>--no_multibyte_chars</MiscControls>
               <Define>USE_STDPERIPH_DRIVER,STM32F40_41xxx,APP_LOG_DISABLE</Define>
               <Undefine></Undefine>
-              <IncludePath>..\FWLIB\Inc;..\CORE;..\USER;..\BSP;..\IF;..\MOTOR_CAN;..\SENSORS_ACT;..\SYS_UI;..\FreeRTOS\include;..\FreeRTOS\portable\RVDS\ARM_CM4F;..\..\app;..\..\..\common</IncludePath>
+              <IncludePath>..\FWLIB\Inc;..\CORE;..\USER;..\BSP;..\IF;..\MOTOR;..\SENSORS_ACT;..\SYS_UI;..\FreeRTOS\include;..\FreeRTOS\portable\RVDS\ARM_CM4F;..\..\app;..\..\..\common</IncludePath>
             </VariousControls>
           </Cads>
           <Aads>
@@ -498,47 +498,37 @@
           </Files>
         </Group>
         <Group>
-          <GroupName>MOTOR_CAN</GroupName>
+          <GroupName>MOTOR</GroupName>
           <Files>
             <File>
               <FileName>bsp_flow.c</FileName>
               <FileType>1</FileType>
-              <FilePath>..\MOTOR_CAN\bsp_flow.c</FilePath>
+              <FilePath>..\MOTOR\bsp_flow.c</FilePath>
             </File>
             <File>
               <FileName>bsp_flow.h</FileName>
               <FileType>5</FileType>
-              <FilePath>..\MOTOR_CAN\bsp_flow.h</FilePath>
+              <FilePath>..\MOTOR\bsp_flow.h</FilePath>
             </File>
             <File>
               <FileName>pump_pid.c</FileName>
               <FileType>1</FileType>
-              <FilePath>..\MOTOR_CAN\pump_pid.c</FilePath>
+              <FilePath>..\MOTOR\pump_pid.c</FilePath>
             </File>
             <File>
               <FileName>pump_pid.h</FileName>
               <FileType>5</FileType>
-              <FilePath>..\MOTOR_CAN\pump_pid.h</FilePath>
-            </File>
-            <File>
-              <FileName>can_master.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>..\MOTOR_CAN\can_master.c</FilePath>
-            </File>
-            <File>
-              <FileName>can_master.h</FileName>
-              <FileType>5</FileType>
-              <FilePath>..\MOTOR_CAN\can_master.h</FilePath>
+              <FilePath>..\MOTOR\pump_pid.h</FilePath>
             </File>
             <File>
               <FileName>doser_local.c</FileName>
               <FileType>1</FileType>
-              <FilePath>..\MOTOR_CAN\doser_local.c</FilePath>
+              <FilePath>..\MOTOR\doser_local.c</FilePath>
             </File>
             <File>
               <FileName>doser_local.h</FileName>
               <FileType>5</FileType>
-              <FilePath>..\MOTOR_CAN\doser_local.h</FilePath>
+              <FilePath>..\MOTOR\doser_local.h</FilePath>
             </File>
           </Files>
         </Group>

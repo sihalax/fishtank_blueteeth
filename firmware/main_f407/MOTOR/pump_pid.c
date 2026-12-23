@@ -306,6 +306,8 @@ static void pump_pid_task(void *pvParameters)
             if ((pwm_out > PUMP_DRY_RUN_PWM_THRESH) && (flow_lpm < PUMP_DRY_RUN_FLOW_THRESH)) {
                 dry_run_ticks++;
                 if (dry_run_ticks >= PUMP_DRY_RUN_LIMIT_TICKS) {
+                    bsp_flow_diag_t fd;
+
                     pump_pwm_apply(0U);
                     u_pwm_f       = 0.0f;
                     dry_run_ticks = 0U;
@@ -318,6 +320,12 @@ static void pump_pid_task(void *pvParameters)
                     __set_PRIMASK(primask);
 
                     printf("[循环泵 M3] 触发干转保护！(PWM>600‰ 且连续 3 秒流速<0.3 L/min)，已强制停泵\r\n");
+                    bsp_flow_get_diag(&fd);
+                    printf("[FLOW 诊断] pb7=%u chatter=%u edges=%lu short=%lu valid=%lu raw_dt=%luus acc_dt=%luus\r\n",
+                           (unsigned int)fd.pin_level, (unsigned int)fd.in_chatter,
+                           (unsigned long)fd.raw_edges, (unsigned long)fd.short_edges,
+                           (unsigned long)fd.valid_pulses, (unsigned long)fd.last_raw_us,
+                           (unsigned long)fd.last_acc_us);
                     (void)sys_post_async_event(ASYNC_EVENT_PUMP_DRY_RUN);
                 }
             } else {
@@ -462,3 +470,4 @@ bool pump_pid_is_dry_run_latched(void)
 {
     return s_dry_run_latch;
 }
+

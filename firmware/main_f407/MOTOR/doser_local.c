@@ -6,6 +6,8 @@
 #include "FreeRTOS.h"
 #include "task.h"
 
+#include "motor_can_if.h"
+#include "pump_pid.h"
 #include "sys_event_if.h"
 
 /*
@@ -256,7 +258,7 @@ app_err_t doser_local_start_tenth_ml(uint16_t volume_tenth_ml)
     s_flow_ms         = flow_ms;
     s_total_ms        = total_ms;
     s_is_timed_mode   = 0U;
-    s_last_logged_pct = 0xFFU;
+    s_last_logged_pct = 0U;
     s_start_ms        = doser_now_ms();
     s_state           = CAN_DOSER_RUNNING;
     taskEXIT_CRITICAL();
@@ -284,7 +286,7 @@ app_err_t doser_local_start_timed_ms(uint32_t duration_ms)
     s_flow_ms         = duration_ms;
     s_total_ms        = duration_ms;
     s_is_timed_mode   = 1U;
-    s_last_logged_pct = 0xFFU;
+    s_last_logged_pct = 0U;
     s_start_ms        = doser_now_ms();
     s_state           = CAN_DOSER_RUNNING;
     taskEXIT_CRITICAL();
@@ -331,3 +333,28 @@ void doser_local_get_status(doser_local_status_t *out)
     out->fault_code      = s_fault_code;
     taskEXIT_CRITICAL();
 }
+
+/* ==================== 成员 A 对外契约适配（实现 IF/motor_can_if.h） ==================== */
+
+void motor_can_init(void)
+{
+    pump_pid_init();
+    doser_local_init();
+}
+
+app_err_t can_master_start_dosing(uint16_t volume_tenth_ml)
+{
+    return doser_local_start_tenth_ml(volume_tenth_ml);
+}
+
+app_err_t can_master_stop_dosing(void)
+{
+    doser_local_stop_normal();
+    return APP_OK;
+}
+
+bool can_master_is_module_online(void)
+{
+    return true;
+}
+

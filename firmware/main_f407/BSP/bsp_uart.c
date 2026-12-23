@@ -4,6 +4,10 @@
 #include <stddef.h>
 #include <stdio.h>
 
+#include "FreeRTOS.h"
+#include "task.h"
+#include "semphr.h"
+
 /*
  * printf 重定向实现：
  * 采用 ARMCC5 无半主机模式（#pragma import(__use_no_semihosting) + _sys_exit），
@@ -41,9 +45,10 @@ typedef struct {
     uint16_t len;
 } uart_rx_state_t;
 
-/* 串口整行接收回调与各端口独立行缓冲（互不干扰） */
-static uart_line_cb_t s_line_cb   = NULL;
-static bool           s_uart_init = false;
+/* 串口整行接收回调、printf 发送互斥锁与各端口独立行缓冲（互不干扰） */
+static uart_line_cb_t    s_line_cb       = NULL;
+static SemaphoreHandle_t s_uart_tx_mutex = NULL;
+static bool              s_uart_init     = false;
 
 #if BSP_UART_ENABLE_U1
 static uart_rx_state_t s_rx_u1;
@@ -74,6 +79,36 @@ int fputc(int ch, FILE *f)
 #endif
     return ch;
 }
+
+#if defined(__CC_ARM)
+extern int $Super$$_printf_char_file(uint32_t r0, uint32_t r1, uint32_t r2);
+
+/*
+ * 拦截 ARMCC5 底层 _printf_char_file，按整条 printf 粒度加 FreeRTOS 互斥锁，
+ * 彻底杜绝多任务并发调用 printf 时中文 UTF-8 字节交叉撕裂成乱码。
+ */
+int $Sub$$_printf_char_file(uint32_t r0, uint32_t r1, uint32_t r2)
+{
+    bool taken = false;
+    int  ret;
+
+    if ((s_uart_tx_mutex != NULL) &&
+        (__get_PRIMASK() == 0U) &&
+        (xTaskGetSchedulerState() == taskSCHEDULER_RUNNING) &&
+        (xPortIsInsideInterrupt() == pdFALSE)) {
+        if (xSemaphoreTake(s_uart_tx_mutex, pdMS_TO_TICKS(100U)) == pdTRUE) {
+            taken = true;
+        }
+    }
+
+    ret = $Super$$_printf_char_file(r0, r1, r2);
+
+    if (taken) {
+        (void)xSemaphoreGive(s_uart_tx_mutex);
+    }
+    return ret;
+}
+#endif
 
 void bsp_uart_set_line_callback(uart_line_cb_t cb)
 {
@@ -154,6 +189,10 @@ void bsp_uart_init(uint32_t baudrate)
                  (uint8_t)USART3_IRQn,
                  baudrate);
 #endif
+
+    if (s_uart_tx_mutex == NULL) {
+        s_uart_tx_mutex = xSemaphoreCreateMutex();
+    }
 
     s_uart_init = true;
 }

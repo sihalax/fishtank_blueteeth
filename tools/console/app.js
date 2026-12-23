@@ -610,7 +610,7 @@
     }
 
     const statusM = line.match(
-      /\[STATUS\]\s+state=(\w+)\s+T=([-\d.]+)C\s+L=([-\d.]+)cm\s+TDS=([-\d.]+)ppm\s+leak=(\d)\s+low=(\d)\s+fill=(\d)\s+drain=(\d)\s+heat=(\d)\s+dry=(\d)/
+      /\[STATUS\]\s+state=(\w+)\s+T=([-\d.]+)C\s+L=([-\d.]+)cm\s+TDS=([-\d.]+)ppm\s+leak=(\d)\s+low=(\d)\s+fill=(\d)\s+drain=(\d)\s+heat=(\d)\s+dry=(\d)(?:.*?\btout=(\d)\s+lkl=(\d))?/
     );
     if (statusM) {
       applyStateClass(statusM[1]);
@@ -622,7 +622,10 @@
       setActChip(el.actHeat, "加热", statusM[9] === "1");
       const dry = statusM[10] === "1";
       el.badgeDry.classList.toggle("hidden", !dry);
-      el.kpiAlarms.textContent = `告警: LEAK=${statusM[5]} LOW=${statusM[6]} DRY=${dry ? 1 : 0}`;
+      let alarmStr = `告警: LEAK=${statusM[5]} LOW=${statusM[6]} DRY=${dry ? 1 : 0}`;
+      if (statusM[11] === "1") alarmStr += " TOUT=1";
+      if (statusM[12] === "1") alarmStr += " LATCH=1";
+      el.kpiAlarms.textContent = alarmStr;
       if (statusM[1] === "FEEDING") {
         setDoserBadge("DOSING", "warn");
       } else {

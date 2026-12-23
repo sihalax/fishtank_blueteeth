@@ -3,11 +3,13 @@
 
 #include "cli_task.h"
 
+#include "bsp_flow.h"
 #include "bsp_uart.h"
 #include "control_task.h"
 #include "doser_local.h"
 #include "motor_can_if.h"
 #include "param_store.h"
+#include "pump_pid.h"
 
 /*
  * [成员 C 负责] USART1 串口命令行任务。
@@ -56,13 +58,14 @@ static void cli_cmd_status(void)
         return;
     }
     printf("[STATUS] state=%s T=%.1fC L=%.1fcm TDS=%.0fppm leak=%d low=%d "
-           "fill=%d drain=%d heat=%d dry=%d offline=%d feed=%u\r\n",
+           "fill=%d drain=%d heat=%d dry=%d offline=%d feed=%u tout=%d lkl=%d\r\n",
            state_machine_state_to_string(s.state),
            s.temperature_c, s.level_cm, s.tds_ppm,
            (int)s.leak, (int)s.float_low,
            (int)s.fill_enabled, (int)s.drain_enabled, (int)s.heater_enabled,
            (int)s.pump_dry_run, (int)s.module_offline,
-           (unsigned int)s.feeding_volume_tenth_ml);
+           (unsigned int)s.feeding_volume_tenth_ml,
+           (int)s.operation_timed_out, (int)s.leak_latched);
 }
 
 static void cli_cmd_mode(const char *arg)
@@ -316,10 +319,29 @@ static void cli_cmd_dose(const char *arg)
     }
 }
 
+static void cli_cmd_flow(void)
+{
+    bsp_flow_diag_t fd;
+
+    bsp_flow_get_diag(&fd);
+    printf("[FLOW] filt=%.2f raw=%.2f L/m pwm=%u mode=%u pb7=%u chatter=%u "
+           "edges=%lu short=%lu valid=%lu raw_dt=%luus acc_dt=%luus\r\n",
+           (double)bsp_flow_get_filtered_lpm(),
+           (double)bsp_flow_get_raw_lpm(),
+           (unsigned int)circ_pump_get_pwm_permille(),
+           (unsigned int)pump_pid_get_mode(),
+           (unsigned int)fd.pin_level, (unsigned int)fd.in_chatter,
+           (unsigned long)fd.raw_edges, (unsigned long)fd.short_edges,
+           (unsigned long)fd.valid_pulses, (unsigned long)fd.last_raw_us,
+           (unsigned long)fd.last_acc_us);
+}
+
 static void cli_process_line(const char *line)
 {
     if (strcmp(line, "status") == 0) {
         cli_cmd_status();
+    } else if (strcmp(line, "flow") == 0) {
+        cli_cmd_flow();
     } else if (strncmp(line, "mode ", 5) == 0) {
         cli_cmd_mode(line + 5);
     } else if (strncmp(line, "pump ", 5) == 0) {
@@ -366,3 +388,4 @@ void cli_task_init(void)
         printf("[FATAL] create cli_task failed\r\n");
     }
 }
+
