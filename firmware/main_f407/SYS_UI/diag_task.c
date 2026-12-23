@@ -59,7 +59,7 @@ static void diag_task(void *pvParameters)
 
     /* 检查上次复位是否由 IWDG 触发，方便第 4 周故障注入验收 */
     if (RCC_GetFlagStatus(RCC_FLAG_IWDGRST) != RESET) {
-        printf("[DIAG] WARNING: last reset caused by IWDG!\r\n");
+        printf("[DIAG] warn: reset by IWDG\r\n");
         RCC_ClearFlag();
     }
 
@@ -78,7 +78,7 @@ static void diag_task(void *pvParameters)
             xEventGroupClearBits(xHeartbeatGroup, HEARTBEAT_ALL);
         } else {
             /* 缺心跳时不喂狗也不清位：相位差下秒会补齐，真卡死则 4s 后复位 */
-            printf("[DIAG] heartbeat missing! mask=0x%02lX (need 0x%02lX)\r\n",
+            printf("[DIAG] hb missing: 0x%02lX/0x%02lX\r\n",
                    (unsigned long)(HEARTBEAT_ALL & ~bits),
                    (unsigned long)HEARTBEAT_ALL);
         }

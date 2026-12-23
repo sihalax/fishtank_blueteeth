@@ -15,6 +15,10 @@ typedef struct {
     float    level_full_cm;    /* 自动满缸距离（cm，越小水越深） */
     float    level_target_cm;  /* 自动目标液位距离（cm） */
     float    level_empty_cm;   /* 自动空缸距离（cm，越大水越浅） */
+    uint8_t  sched_enabled;    /* 每日定时投喂开关（0=关，1=开） */
+    uint8_t  sched_hour;       /* 每日定时投喂小时（0~23） */
+    uint8_t  sched_min;        /* 每日定时投喂分钟（0~59） */
+    uint8_t  sched_feed_ml;    /* 每日定时投喂量（1~200 mL） */
     uint16_t crc16;
 } system_params_t;
 

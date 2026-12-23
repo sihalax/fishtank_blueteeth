@@ -87,6 +87,13 @@ typedef struct {
     bool                 operation_timed_out;     /* 当前操作是否超时 */
     water_change_phase_t water_change_phase;      /* 换水进行到哪一步（先排水后补水） */
     uint16_t             feeding_volume_tenth_ml; /* 本次喂食投加量（0.1mL） */
+    uint8_t              rtc_hour;                /* RTC 当前小时（0~23） */
+    uint8_t              rtc_min;                 /* RTC 当前分钟（0~59） */
+    uint8_t              rtc_sec;                 /* RTC 当前秒（0~59） */
+    bool                 sched_enabled;           /* 每日定时投喂开关 */
+    uint8_t              sched_hour;              /* 每日定时投喂小时 */
+    uint8_t              sched_min;               /* 每日定时投喂分钟 */
+    uint8_t              sched_feed_ml;           /* 每日定时投喂量（mL） */
 } status_snapshot_t;
 
 /*
@@ -102,5 +109,11 @@ app_err_t control_task_set_circ_config(circ_pump_mode_t mode,
                                        float base_lpm,
                                        float amp_lpm,
                                        uint32_t period_ms);
+
+/* 热更新每日定时投喂配置（供 CLI sched 命令调用，互斥锁保护） */
+app_err_t control_task_set_schedule(bool enabled,
+                                    uint8_t hour,
+                                    uint8_t min,
+                                    uint8_t feed_ml);
 
 #endif /* CONTROL_TASK_H */

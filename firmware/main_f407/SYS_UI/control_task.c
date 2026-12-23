@@ -2,6 +2,7 @@
 
 #include "control_task.h"
 
+#include "bsp_rtc.h"
 #include "cli_task.h"
 #include "diag_task.h"
 #include "motor_can_if.h"
@@ -46,6 +47,22 @@ static circ_pump_cfg_t g_circ_cfg = {
     .amp_lpm   = 0.3f,
     .period_ms = 8000U
 };
+
+/* 每日定时投喂配置（由 EEPROM 加载，CLI sched 热更新） */
+typedef struct {
+    bool    enabled;
+    uint8_t hour;
+    uint8_t min;
+    uint8_t feed_ml;
+} feed_schedule_t;
+
+static feed_schedule_t g_sched = {
+    .enabled = true,
+    .hour    = 8U,
+    .min     = 0U,
+    .feed_ml = 10U
+};
+static int16_t s_last_fed_hm = -1; /* 当天已触发的分钟序号，防同一分钟重复投喂 */
 
 /* 状态机实例与对外快照（快照由 xStatusMutex 保护） */
 static state_machine_t   g_machine;
@@ -95,7 +112,7 @@ static void drain_async_queue(void)
 
 /* ---- 快照发布：加锁拷贝状态机关键字段，供 LCD/CLI 读取 ---- */
 
-static void publish_snapshot(void)
+static void publish_snapshot(uint8_t rtc_h, uint8_t rtc_m, uint8_t rtc_s)
 {
     /* 等锁最多 10ms：拿不到说明 LCD/CLI 正在读，这个周期先跳过，下个周期再发布 */
     if (xSemaphoreTake(xStatusMutex, pdMS_TO_TICKS(10U)) != pdPASS) {
@@ -118,6 +135,13 @@ static void publish_snapshot(void)
     g_snapshot.operation_timed_out     = g_machine.operation_timed_out;
     g_snapshot.water_change_phase      = g_machine.water_change_phase;
     g_snapshot.feeding_volume_tenth_ml = g_machine.feeding_volume_tenth_ml;
+    g_snapshot.rtc_hour                = rtc_h;
+    g_snapshot.rtc_min                 = rtc_m;
+    g_snapshot.rtc_sec                 = rtc_s;
+    g_snapshot.sched_enabled           = g_sched.enabled;
+    g_snapshot.sched_hour              = g_sched.hour;
+    g_snapshot.sched_min               = g_sched.min;
+    g_snapshot.sched_feed_ml           = g_sched.feed_ml;
 
     xSemaphoreGive(xStatusMutex);
 }
@@ -186,6 +210,62 @@ app_err_t control_task_set_circ_config(circ_pump_mode_t mode,
     return APP_OK;
 }
 
+app_err_t control_task_set_schedule(bool enabled,
+                                    uint8_t hour,
+                                    uint8_t min,
+                                    uint8_t feed_ml)
+{
+    if (hour > 23U || min > 59U || feed_ml < 1U || feed_ml > 200U) {
+        return APP_ERR_INVALID_ARG;
+    }
+
+    if (xStatusMutex != NULL &&
+        xSemaphoreTake(xStatusMutex, pdMS_TO_TICKS(10U)) == pdPASS) {
+        g_sched.enabled = enabled;
+        g_sched.hour    = hour;
+        g_sched.min     = min;
+        g_sched.feed_ml = feed_ml;
+        s_last_fed_hm   = -1; /* 修改计划后重置同分钟防重标志 */
+        xSemaphoreGive(xStatusMutex);
+    } else {
+        g_sched.enabled = enabled;
+        g_sched.hour    = hour;
+        g_sched.min     = min;
+        g_sched.feed_ml = feed_ml;
+        s_last_fed_hm   = -1;
+    }
+    return APP_OK;
+}
+
+/* 检查每日定时投喂：到点（HH:MM:00）且处于 IDLE 时自动触发一次定量喂食 */
+static void check_scheduled_feeding(uint8_t h, uint8_t m, uint8_t s)
+{
+    int16_t cur_hm = (int16_t)((uint16_t)h * 60U + (uint16_t)m);
+
+    if (s_last_fed_hm != -1 && s_last_fed_hm != cur_hm) {
+        s_last_fed_hm = -1;
+    }
+
+    if (!g_sched.enabled || h != g_sched.hour || m != g_sched.min || s != 0U) {
+        return;
+    }
+    if (s_last_fed_hm == cur_hm || g_machine.state != SYSTEM_STATE_IDLE) {
+        return;
+    }
+
+    control_command_t cmd;
+    memset(&cmd, 0, sizeof(cmd));
+    cmd.type            = CONTROL_COMMAND_START_FEEDING;
+    cmd.volume_tenth_ml = (uint16_t)((uint16_t)g_sched.feed_ml * 10U);
+
+    if (state_machine_process_command(&g_machine, &cmd) == APP_OK) {
+        s_last_fed_hm = cur_hm;
+        printf("[SCHED] trigger feed %umL at %02u:%02u:%02u\r\n",
+               (unsigned int)g_sched.feed_ml,
+               (unsigned int)h, (unsigned int)m, (unsigned int)s);
+    }
+}
+
 /* ---- 状态切换边沿联动：只在状态变化时执行一次外部动作 ---- */
 
 static void handle_state_transition(system_state_t prev, system_state_t cur)
@@ -207,7 +287,7 @@ static void handle_state_transition(system_state_t prev, system_state_t cur)
     if (cur == SYSTEM_STATE_FEEDING) {
         circ_pump_set_mode(CIRC_PUMP_MODE_OFF, 0.0f);
         if (can_master_start_dosing(g_machine.feeding_volume_tenth_ml) != APP_OK) {
-            printf("[CTRL] can_master_start_dosing failed\r\n");
+            printf("[CTRL] start dosing failed\r\n");
             (void)state_machine_process_async_event(&g_machine, ASYNC_EVENT_DOSE_FAULT);
             return;
         }
@@ -228,17 +308,23 @@ static void control_task(void *pvParameters)
     system_state_t prev_state = g_machine.state;      /* 记住上一周期的状态，用于边沿检测 */
 
     for (;;) {
+        uint8_t rtc_h = 0U, rtc_m = 0U, rtc_s = 0U;
+
         drain_sensor_queue();
         drain_command_queue();
         drain_async_queue();
 
         (void)state_machine_check_operation_timeout(&g_machine, now_ms());
 
-        /* 状态若发生变化，执行外部联动（停/恢复循环泵、CAN 启停投加） */
+        /* 读取 RTC 并检查是否到达每日定时投喂时刻 */
+        bsp_rtc_get_time(&rtc_h, &rtc_m, &rtc_s);
+        check_scheduled_feeding(rtc_h, rtc_m, rtc_s);
+
+        /* 状态若发生变化，执行外部联动（停/恢复循环泵、启停本地蠕动泵） */
         handle_state_transition(prev_state, g_machine.state);
         prev_state = g_machine.state;
 
-        publish_snapshot();
+        publish_snapshot(rtc_h, rtc_m, rtc_s);
 
         xEventGroupSetBits(xHeartbeatGroup, HEARTBEAT_CONTROL);
         /* 100ms = 控制周期：每 100 毫秒把上面整套流程跑一遍（用 vTaskDelayUntil 保证节奏不漂移） */
@@ -262,6 +348,10 @@ void control_task_init(void)
     th.tds_high_ppm    = p.tds_change_ppm;
     (void)state_machine_set_thresholds(&g_machine, &th);
     g_circ_cfg.base_lpm = p.circ_flow_lpm;
+    g_sched.enabled     = (p.sched_enabled != 0U);
+    g_sched.hour        = p.sched_hour;
+    g_sched.min         = p.sched_min;
+    g_sched.feed_ml     = p.sched_feed_ml;
 
     BaseType_t ret = xTaskCreate(control_task, "control",
                                  CONTROL_TASK_STACK, NULL, CONTROL_TASK_PRIO,
@@ -290,6 +380,7 @@ static void app_init_task(void *pvParameters)
     (void)pvParameters;
 
     /* 1. 初始化各子系统驱动与参数存储（此时调度器已运行，可安全使用 vTaskDelay） */
+    bsp_rtc_init();
     param_store_init();
     sensors_act_init();
     motor_can_init();
@@ -317,7 +408,7 @@ static void app_init_task(void *pvParameters)
     cli_task_init();
     ui_lcd_task_init();
 
-    printf("[INIT] all tasks started, deleting app_init_task\r\n");
+    printf("[INIT] tasks started\r\n");
 
     /* 4. 一次性使命完成，删除自身并由空闲任务回收栈内存 */
     vTaskDelete(NULL);

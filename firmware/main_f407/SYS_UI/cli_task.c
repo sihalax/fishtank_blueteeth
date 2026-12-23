@@ -4,6 +4,7 @@
 #include "cli_task.h"
 
 #include "bsp_flow.h"
+#include "bsp_rtc.h"
 #include "bsp_uart.h"
 #include "control_task.h"
 #include "doser_local.h"
@@ -133,9 +134,9 @@ static void cli_cmd_feed(const char *arg)
     control_command_t cmd;
     memset(&cmd, 0, sizeof(cmd));
 
-    /* feed <ml>：毫升，转 0.1mL（×10）；uint16 上限对应 6553 ml */
-    if (sscanf(arg, "%d", &ml) != 1 || ml <= 0 || ml > 6553) {
-        printf("[CLI] usage: feed <ml>  (1~6553)\r\n");
+    /* feed <ml>：毫升，转 0.1mL（×10）；与本地 PE5 蠕动泵物理上限 200 mL 对齐 */
+    if (sscanf(arg, "%d", &ml) != 1 || ml <= 0 || ml > 200) {
+        printf("[CLI] usage: feed <1~200>\r\n");
         return;
     }
     cmd.type = CONTROL_COMMAND_START_FEEDING;
@@ -243,10 +244,13 @@ static void cli_cmd_set(const char *arg)
     (void)param_store_load(&p);
 
     if (strcmp(arg, "show") == 0) {
-        printf("[PARAM] T=%.1f/%.1fC L=%.1f/%.1f/%.1fcm TDS=%.0fppm flow=%.2fL/m\r\n",
+        printf("[PARAM] T=%.1f/%.1fC L=%.1f/%.1f/%.1fcm TDS=%.0fppm flow=%.2fL/m sched=%s %02u:%02u %umL\r\n",
                (double)p.temp_low_c, (double)p.temp_target_c,
                (double)p.level_full_cm, (double)p.level_target_cm, (double)p.level_empty_cm,
-               (double)p.tds_change_ppm, (double)p.circ_flow_lpm);
+               (double)p.tds_change_ppm, (double)p.circ_flow_lpm,
+               p.sched_enabled ? "ON" : "OFF",
+               (unsigned int)p.sched_hour, (unsigned int)p.sched_min,
+               (unsigned int)p.sched_feed_ml);
         return;
     } else if (strncmp(arg, "tds ", 4) == 0 && sscanf(arg + 4, "%f", &v1) == 1) {
         p.tds_change_ppm = v1;
@@ -278,10 +282,13 @@ static void cli_cmd_set(const char *arg)
         cmd.thresholds.tds_high_ppm    = p.tds_change_ppm;
         post_command(&cmd);
 
-        printf("[CLI] saved: T=%.1f/%.1fC L=%.1f/%.1f/%.1fcm TDS=%.0f flow=%.2f\r\n",
+        printf("[CLI] saved: T=%.1f/%.1fC L=%.1f/%.1f/%.1fcm TDS=%.0f flow=%.2f sched=%s %02u:%02u %umL\r\n",
                (double)p.temp_low_c, (double)p.temp_target_c,
                (double)p.level_full_cm, (double)p.level_target_cm, (double)p.level_empty_cm,
-               (double)p.tds_change_ppm, (double)p.circ_flow_lpm);
+               (double)p.tds_change_ppm, (double)p.circ_flow_lpm,
+               p.sched_enabled ? "ON" : "OFF",
+               (unsigned int)p.sched_hour, (unsigned int)p.sched_min,
+               (unsigned int)p.sched_feed_ml);
     } else {
         printf("[CLI] save failed (range invalid or EEPROM error)\r\n");
     }
@@ -304,7 +311,7 @@ static void cli_cmd_dose(const char *arg)
         }
     } else if (strcmp(arg, "stop") == 0) {
         doser_local_stop_normal();
-        printf("[DOSER] 已停止 PE5 蠕动泵\r\n");
+        printf("[DOSER] stopped\r\n");
     } else if (strcmp(arg, "status") == 0) {
         doser_local_get_status(&ds);
         printf("[DOSER] state=%u pct=%u%% dosed=%.1f/%.1f mL pwm=%u%% fault=%u\r\n",
@@ -336,12 +343,78 @@ static void cli_cmd_flow(void)
            (unsigned long)fd.last_acc_us);
 }
 
+static void cli_cmd_time(const char *arg)
+{
+    uint8_t      h = 0U, m = 0U, s = 0U;
+    unsigned int ih = 0U, im = 0U, is = 0U;
+
+    if (arg == NULL || arg[0] == '\0') {
+        bsp_rtc_get_time(&h, &m, &s);
+        printf("[RTC] %02u:%02u:%02u\r\n", (unsigned int)h, (unsigned int)m, (unsigned int)s);
+        return;
+    }
+
+    if (strncmp(arg, "set ", 4) == 0 &&
+        sscanf(arg + 4, "%u:%u:%u", &ih, &im, &is) == 3 &&
+        ih <= 23U && im <= 59U && is <= 59U) {
+        if (bsp_rtc_set_time((uint8_t)ih, (uint8_t)im, (uint8_t)is)) {
+            printf("[RTC] set %02u:%02u:%02u\r\n", ih, im, is);
+        } else {
+            printf("[RTC] set failed\r\n");
+        }
+        return;
+    }
+
+    printf("[CLI] usage: time | time set HH:MM:SS\r\n");
+}
+
+static void cli_cmd_sched(const char *arg)
+{
+    system_params_t p;
+    unsigned int    ih = 0U, im = 0U, ml = 0U;
+
+    (void)param_store_load(&p);
+
+    if (strcmp(arg, "on") == 0) {
+        p.sched_enabled = 1U;
+    } else if (strcmp(arg, "off") == 0) {
+        p.sched_enabled = 0U;
+    } else if (strncmp(arg, "set ", 4) == 0 &&
+               sscanf(arg + 4, "%u:%u %u", &ih, &im, &ml) == 3 &&
+               ih <= 23U && im <= 59U && ml >= 1U && ml <= 200U) {
+        p.sched_enabled = 1U;
+        p.sched_hour    = (uint8_t)ih;
+        p.sched_min     = (uint8_t)im;
+        p.sched_feed_ml = (uint8_t)ml;
+    } else {
+        printf("[CLI] usage: sched on | sched off | sched set HH:MM <1~200>\r\n");
+        return;
+    }
+
+    if (param_store_save(&p) == APP_OK) {
+        (void)control_task_set_schedule(p.sched_enabled != 0U,
+                                        p.sched_hour, p.sched_min, p.sched_feed_ml);
+        printf("[SCHED] %s %02u:%02u %umL\r\n",
+               p.sched_enabled ? "ON" : "OFF",
+               (unsigned int)p.sched_hour, (unsigned int)p.sched_min,
+               (unsigned int)p.sched_feed_ml);
+    } else {
+        printf("[SCHED] save failed\r\n");
+    }
+}
+
 static void cli_process_line(const char *line)
 {
     if (strcmp(line, "status") == 0) {
         cli_cmd_status();
     } else if (strcmp(line, "flow") == 0) {
         cli_cmd_flow();
+    } else if (strcmp(line, "time") == 0) {
+        cli_cmd_time(NULL);
+    } else if (strncmp(line, "time ", 5) == 0) {
+        cli_cmd_time(line + 5);
+    } else if (strncmp(line, "sched ", 6) == 0) {
+        cli_cmd_sched(line + 6);
     } else if (strncmp(line, "mode ", 5) == 0) {
         cli_cmd_mode(line + 5);
     } else if (strncmp(line, "pump ", 5) == 0) {

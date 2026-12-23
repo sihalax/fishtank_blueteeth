@@ -33,6 +33,10 @@
     demoLvlTgt: 14.0,
     demoLvlEmpty: 25.0,
     demoFlowDef: 0.70,
+    demoSchedEnabled: true,
+    demoSchedTime: "08:00",
+    demoSchedMl: 10,
+    demoRtcTime: "07:59:30",
     demoDoseTimer: null,
 
     txCount: 0,
@@ -101,6 +105,15 @@
     btnSendFeed: $("btnSendFeed"),
     doseText: $("doseText"),
     doseProgressBar: $("doseProgressBar"),
+
+    rtcTimeBadge: $("rtcTimeBadge"),
+    rtcTimeInput: $("rtcTimeInput"),
+    btnSyncPcTime: $("btnSyncPcTime"),
+    btnSetRtcTime: $("btnSetRtcTime"),
+    schedBadge: $("schedBadge"),
+    schedTimeInput: $("schedTimeInput"),
+    schedMlInput: $("schedMlInput"),
+    btnSetSched: $("btnSetSched"),
 
     paramTempLow: $("paramTempLow"),
     paramTempTarget: $("paramTempTarget"),
@@ -521,7 +534,14 @@
     ) {
       return { cat: "warn", tag: "WARN" };
     }
-    if (line.includes("[CLI]") || line.includes("[STATUS]") || line.includes("[PARAM]") || line.includes("[循环泵")) {
+    if (
+      line.includes("[CLI]") ||
+      line.includes("[STATUS]") ||
+      line.includes("[PARAM]") ||
+      line.includes("[RTC]") ||
+      line.includes("[SCHED]") ||
+      line.includes("[循环泵")
+    ) {
       return { cat: "cli", tag: "CLI" };
     }
     return { cat: "cli", tag: "INFO" };
@@ -534,7 +554,7 @@
     HEATING: "正在恒温加热 (PE4 继电器吸合)",
     WATER_CHANGE: "TDS 超标自动换水 (先排后补)",
     FEEDING: "PE5 蠕动泵定量投加中",
-    MANUAL: "手动控制模式 (15s 无操作回待机)",
+    MANUAL: "手动控制模式 (单泵最长 5min，受独立水位边界保护)",
     MAINTENANCE: "维护暂停模式 (所有输出已关闭)",
     ERROR: "安全保护锁定 (检查传感器/漏水/干转)"
   };
@@ -562,6 +582,13 @@
     const cls = `mini-badge badge-${clsSuffix}`;
     el.badgeDoser.textContent = text;
     el.badgeDoser.className = cls;
+  }
+
+  function updateSchedUI(enabled, hhmm, ml) {
+    el.schedBadge.textContent = `定时: ${enabled ? "ON" : "OFF"} ${hhmm} · ${ml}mL`;
+    el.schedBadge.className = `mini-badge ${enabled ? "badge-ok" : "badge-offline"}`;
+    el.schedTimeInput.value = hhmm;
+    el.schedMlInput.value = String(ml);
   }
 
   function pushTrend(temp, level, tds) {
@@ -647,6 +674,24 @@
       el.paramFlow.value = parseFloat(paramM[7]).toFixed(2);
       state.tdsThresh = parseFloat(paramM[6]);
       el.kpiTdsThresh.textContent = `换水阈值 ${Math.round(state.tdsThresh)} ppm`;
+      const schedInParamM = line.match(/sched=(ON|OFF)\s+(\d{2}:\d{2})\s+(\d+)mL/);
+      if (schedInParamM) {
+        updateSchedUI(schedInParamM[1] === "ON", schedInParamM[2], parseInt(schedInParamM[3], 10));
+      }
+      return;
+    }
+
+    const rtcM = line.match(/\[RTC\]\s+(?:set\s+)?(\d{2}:\d{2}:\d{2})/);
+    if (rtcM) {
+      el.rtcTimeBadge.textContent = `RTC ${rtcM[1]}`;
+      el.rtcTimeBadge.className = "mini-badge badge-ok";
+      el.rtcTimeInput.value = rtcM[1];
+      return;
+    }
+
+    const schedM = line.match(/\[SCHED\]\s+(ON|OFF)\s+(\d{2}:\d{2})\s+(\d+)mL/);
+    if (schedM) {
+      updateSchedUI(schedM[1] === "ON", schedM[2], parseInt(schedM[3], 10));
       return;
     }
 
@@ -680,7 +725,7 @@
       el.doseProgressBar.style.width = "5%";
       el.doseText.textContent = "PE5 启动中…";
       setDoserBadge("DOSING", "warn");
-    } else if (line.includes("已停止 PE5")) {
+    } else if (line.includes("已停止 PE5") || line.includes("[DOSER] stopped")) {
       el.doseProgressBar.style.width = "0%";
       el.doseText.textContent = "已手动停止 · 0%";
       setDoserBadge("READY", "ok");
@@ -868,8 +913,9 @@
       setDoserBadge("READY", "ok");
       handleF407RxLine("智能鱼缸单板系统启动，系统主频=168000000 Hz (USART1 USB串口通信 + PE5 本地蠕动泵)");
       handleF407RxLine(
-        `[PARAM] boot params: T=${state.demoTempLow.toFixed(1)}/${state.demoTempTgt.toFixed(1)}C L=${state.demoLvlFull.toFixed(1)}/${state.demoLvlTgt.toFixed(1)}/${state.demoLvlEmpty.toFixed(1)}cm TDS=${state.demoTdsThresh} flow=${state.demoFlowDef.toFixed(2)}`
+        `[PARAM] boot: T=${state.demoTempLow.toFixed(1)}/${state.demoTempTgt.toFixed(1)}C L=${state.demoLvlFull.toFixed(1)}/${state.demoLvlTgt.toFixed(1)}/${state.demoLvlEmpty.toFixed(1)}cm TDS=${state.demoTdsThresh} flow=${state.demoFlowDef.toFixed(2)} sched=${state.demoSchedEnabled ? "ON" : "OFF"} ${state.demoSchedTime} ${state.demoSchedMl}mL`
       );
+      handleF407RxLine(`[RTC] ${state.demoRtcTime}`);
       handleF407RxLine("[DOSER] 成功: 本地 PE5 (TIM9_CH1, 1 kHz PWM) 蠕动泵就绪");
       emitDemoStatus();
 
@@ -906,8 +952,37 @@
       emitDemoStatus();
     } else if (cmd === "set show") {
       handleF407RxLine(
-        `[PARAM] T=${state.demoTempLow.toFixed(1)}/${state.demoTempTgt.toFixed(1)}C L=${state.demoLvlFull.toFixed(1)}/${state.demoLvlTgt.toFixed(1)}/${state.demoLvlEmpty.toFixed(1)}cm TDS=${state.demoTdsThresh}ppm flow=${state.demoFlowDef.toFixed(2)}L/m`
+        `[PARAM] T=${state.demoTempLow.toFixed(1)}/${state.demoTempTgt.toFixed(1)}C L=${state.demoLvlFull.toFixed(1)}/${state.demoLvlTgt.toFixed(1)}/${state.demoLvlEmpty.toFixed(1)}cm TDS=${state.demoTdsThresh}ppm flow=${state.demoFlowDef.toFixed(2)}L/m sched=${state.demoSchedEnabled ? "ON" : "OFF"} ${state.demoSchedTime} ${state.demoSchedMl}mL`
       );
+    } else if (cmd === "time") {
+      handleF407RxLine(`[RTC] ${state.demoRtcTime}`);
+    } else if (cmd.startsWith("time set ")) {
+      const tm = cmd.slice(9).trim();
+      if (/^\d{2}:\d{2}:\d{2}$/.test(tm)) {
+        state.demoRtcTime = tm;
+        handleF407RxLine(`[RTC] set ${tm}`);
+      } else {
+        handleF407RxLine("[CLI] usage: time | time set HH:MM:SS");
+      }
+    } else if (cmd === "sched on") {
+      state.demoSchedEnabled = true;
+      handleF407RxLine(`[SCHED] ON ${state.demoSchedTime} ${state.demoSchedMl}mL`);
+    } else if (cmd === "sched off") {
+      state.demoSchedEnabled = false;
+      handleF407RxLine(`[SCHED] OFF ${state.demoSchedTime} ${state.demoSchedMl}mL`);
+    } else if (cmd.startsWith("sched set ")) {
+      const m = cmd.match(/^sched\s+set\s+(\d{1,2}):(\d{1,2})\s+(\d+)$/);
+      if (m) {
+        const hh = String(Math.min(23, parseInt(m[1], 10))).padStart(2, "0");
+        const mm = String(Math.min(59, parseInt(m[2], 10))).padStart(2, "0");
+        const ml = Math.max(1, Math.min(200, parseInt(m[3], 10)));
+        state.demoSchedEnabled = true;
+        state.demoSchedTime = `${hh}:${mm}`;
+        state.demoSchedMl = ml;
+        handleF407RxLine(`[SCHED] ON ${state.demoSchedTime} ${state.demoSchedMl}mL`);
+      } else {
+        handleF407RxLine("[CLI] usage: sched on | sched off | sched set HH:MM <1~200>");
+      }
     } else if (cmd === "wave on") {
       state.demoWaveMode = "WAVE";
       handleF407RxLine("[CLI] wave: ON base=0.70 amp=0.30 period=8000ms");
@@ -979,7 +1054,7 @@
       }, 400);
     } else if (cmd === "dose stop") {
       clearInterval(state.demoDoseTimer);
-      handleF407RxLine("[DOSER] 已停止 PE5 蠕动泵");
+      handleF407RxLine("[DOSER] stopped");
     } else if (cmd === "dose status") {
       handleF407RxLine("[DOSER] state=0 pct=0% dosed=0.0/0.0 mL pwm=0% fault=0");
     } else if (cmd.startsWith("set ")) {
@@ -1001,7 +1076,7 @@
         }
       }
       handleF407RxLine(
-        `[CLI] saved: T=${state.demoTempLow.toFixed(1)}/${state.demoTempTgt.toFixed(1)}C L=${state.demoLvlFull.toFixed(1)}/${state.demoLvlTgt.toFixed(1)}/${state.demoLvlEmpty.toFixed(1)}cm TDS=${state.demoTdsThresh} flow=${state.demoFlowDef.toFixed(2)}`
+        `[CLI] saved: T=${state.demoTempLow.toFixed(1)}/${state.demoTempTgt.toFixed(1)}C L=${state.demoLvlFull.toFixed(1)}/${state.demoLvlTgt.toFixed(1)}/${state.demoLvlEmpty.toFixed(1)}cm TDS=${state.demoTdsThresh} flow=${state.demoFlowDef.toFixed(2)} sched=${state.demoSchedEnabled ? "ON" : "OFF"} ${state.demoSchedTime} ${state.demoSchedMl}mL`
       );
     } else {
       handleF407RxLine(`[CLI] unknown: ${cmd}`);
@@ -1081,6 +1156,42 @@
       const ml = Math.max(1, Math.min(200, parseInt(el.feedMl.value, 10) || 10));
       el.feedMl.value = String(ml);
       sendF407Command(`feed ${ml}`, "crlf");
+    });
+
+    el.btnSyncPcTime.addEventListener("click", () => {
+      const now = new Date();
+      const hh = String(now.getHours()).padStart(2, "0");
+      const mm = String(now.getMinutes()).padStart(2, "0");
+      const ss = String(now.getSeconds()).padStart(2, "0");
+      const t = `${hh}:${mm}:${ss}`;
+      el.rtcTimeInput.value = t;
+      sendF407Command(`time set ${t}`, "crlf");
+    });
+
+    el.btnSetRtcTime.addEventListener("click", () => {
+      const raw = el.rtcTimeInput.value.trim();
+      const m = raw.match(/^(\d{1,2}):(\d{1,2}):(\d{1,2})$/);
+      if (!m) {
+        showToast("时间格式应为 HH:MM:SS（例如 07:59:50）");
+        return;
+      }
+      const hh = parseInt(m[1], 10);
+      const mm = parseInt(m[2], 10);
+      const ss = parseInt(m[3], 10);
+      if (hh > 23 || mm > 59 || ss > 59) {
+        showToast("时间超出范围（00:00:00 ~ 23:59:59）");
+        return;
+      }
+      const t = `${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}:${String(ss).padStart(2, "0")}`;
+      el.rtcTimeInput.value = t;
+      sendF407Command(`time set ${t}`, "crlf");
+    });
+
+    el.btnSetSched.addEventListener("click", () => {
+      const t = (el.schedTimeInput.value || "08:00").slice(0, 5);
+      const ml = Math.max(1, Math.min(200, parseInt(el.schedMlInput.value, 10) || 10));
+      el.schedMlInput.value = String(ml);
+      sendF407Command(`sched set ${t} ${ml}`, "crlf");
     });
 
     $("btnSetTemp").addEventListener("click", () =>

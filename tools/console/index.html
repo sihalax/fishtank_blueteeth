@@ -226,6 +226,37 @@
               </div>
               <div class="kpi-sub">单板直连说明：PE5 (J17 14脚 / CN3 26脚) 1 kHz PWM 直接驱动 D4184 #4，到点瞬停防滴漏</div>
             </div>
+
+            <div class="control-box">
+              <div class="box-title">
+                <span>RTC 时钟校时 & 每日定时投喂</span>
+                <span id="rtcTimeBadge" class="mini-badge badge-ok">RTC --:--:--</span>
+              </div>
+              <div class="panel-row wrap">
+                <button class="btn btn-ghost btn-sm" data-cmd="time">查询时间 (time)</button>
+                <button id="btnSyncPcTime" class="btn btn-cyan btn-sm">一键同步电脑时间</button>
+                <label class="inline-input">
+                  <span>手动校时:</span>
+                  <input type="text" id="rtcTimeInput" value="07:59:50" placeholder="HH:MM:SS" style="width: 92px;">
+                </label>
+                <button id="btnSetRtcTime" class="btn btn-primary btn-sm">设置时间</button>
+              </div>
+              <div class="slider-row" style="margin-top: 10px; flex-wrap: wrap;">
+                <span id="schedBadge" class="mini-badge badge-ok">定时: ON 08:00 · 10mL</span>
+                <label class="inline-input">
+                  <span>每日时间:</span>
+                  <input type="time" id="schedTimeInput" value="08:00">
+                </label>
+                <label class="inline-input">
+                  <span>用量 (mL):</span>
+                  <input type="number" id="schedMlInput" min="1" max="200" step="1" value="10" style="width: 68px;">
+                </label>
+                <button id="btnSetSched" class="btn btn-cyan btn-sm">保存并开启</button>
+                <button class="btn btn-primary btn-sm" data-cmd="sched on">开启 (on)</button>
+                <button class="btn btn-ghost btn-sm" data-cmd="sched off">关闭 (off)</button>
+              </div>
+              <div class="kpi-sub">到点自动在 IDLE 状态触发 1 次定量投加；定时参数掉电保存于 AT24C02（发 <code>set show</code> 会同步回填）</div>
+            </div>
           </div>
 
           <!-- Tab 3: 模式与执行器 -->
@@ -238,7 +269,7 @@
                 <button class="btn btn-ghost" data-cmd="mode maint">维护暂停 (mode maint)</button>
                 <button class="btn btn-cyan" data-cmd="ack">故障确认解锁 (ack)</button>
               </div>
-              <p class="hint-text">注意：漏水排除后需擦干探针再发 <code>ack</code>；手动模式下 15 秒无新指令会自动退回 <code>IDLE</code>。</p>
+              <p class="hint-text">注意：漏水排除后需擦干探针再发 <code>ack</code>；手动模式单次开泵最长 5 分钟超时，且受独立水位边界（<code>full+1 ~ empty-1</code>）保护。</p>
             </div>
 
             <div class="control-box">
