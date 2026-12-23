@@ -708,6 +708,28 @@ code {
   width: 100%;
   font-family: var(--font-mono);
 }
+.param-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.param-field span {
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+.sched-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+}
+.sched-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
 
 .calib-bar {
   display: flex;

@@ -1504,6 +1504,19 @@ static void test_invalid_thresholds_are_rejected(void)
     TEST_ASSERT_FLOAT_WITHIN(0.01f, 25.0f, machine.thresholds.level_empty_cm);
 }
 
+static void test_clear_pump_dry_run_recovers_to_idle(void)
+{
+    TEST_ASSERT_EQUAL(APP_OK, send_level(14.0f, true));
+    TEST_ASSERT_EQUAL(APP_OK, send_temperature(26.0f, true));
+    TEST_ASSERT_EQUAL(APP_OK, state_machine_process_async_event(&machine, ASYNC_EVENT_PUMP_DRY_RUN));
+    TEST_ASSERT_TRUE(machine.pump_dry_run);
+    assert_state_and_outputs(SYSTEM_STATE_ERROR, false, false, false);
+
+    TEST_ASSERT_EQUAL(APP_OK, state_machine_clear_pump_dry_run(&machine));
+    TEST_ASSERT_FALSE(machine.pump_dry_run);
+    assert_state_and_outputs(SYSTEM_STATE_IDLE, false, false, false);
+}
+
 void register_state_machine_tests(void)
 {
     RUN_TEST(test_initialization_disables_actuators);
@@ -1597,4 +1610,5 @@ void register_state_machine_tests(void)
     RUN_TEST(test_custom_level_thresholds_drive_auto_control);
     RUN_TEST(test_custom_level_thresholds_update_manual_bounds);
     RUN_TEST(test_invalid_thresholds_are_rejected);
+    RUN_TEST(test_clear_pump_dry_run_recovers_to_idle);
 }

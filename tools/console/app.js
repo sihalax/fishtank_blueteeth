@@ -33,9 +33,11 @@
     demoLvlTgt: 14.0,
     demoLvlEmpty: 25.0,
     demoFlowDef: 0.70,
-    demoSchedEnabled: true,
-    demoSchedTime: "08:00",
-    demoSchedMl: 10,
+    demoSched: [
+      { enabled: true, time: "08:00", ml: 10 },
+      { enabled: false, time: "12:00", ml: 10 },
+      { enabled: false, time: "18:00", ml: 10 }
+    ],
     demoRtcTime: "07:59:30",
     demoDoseTimer: null,
 
@@ -110,10 +112,11 @@
     rtcTimeInput: $("rtcTimeInput"),
     btnSyncPcTime: $("btnSyncPcTime"),
     btnSetRtcTime: $("btnSetRtcTime"),
-    schedBadge: $("schedBadge"),
-    schedTimeInput: $("schedTimeInput"),
-    schedMlInput: $("schedMlInput"),
-    btnSetSched: $("btnSetSched"),
+    schedSlots: [
+      { badge: $("schedBadge1"), time: $("schedTime1"), ml: $("schedMl1") },
+      { badge: $("schedBadge2"), time: $("schedTime2"), ml: $("schedMl2") },
+      { badge: $("schedBadge3"), time: $("schedTime3"), ml: $("schedMl3") }
+    ],
 
     paramTempLow: $("paramTempLow"),
     paramTempTarget: $("paramTempTarget"),
@@ -584,11 +587,24 @@
     el.badgeDoser.className = cls;
   }
 
-  function updateSchedUI(enabled, hhmm, ml) {
-    el.schedBadge.textContent = `定时: ${enabled ? "ON" : "OFF"} ${hhmm} · ${ml}mL`;
-    el.schedBadge.className = `mini-badge ${enabled ? "badge-ok" : "badge-offline"}`;
-    el.schedTimeInput.value = hhmm;
-    el.schedMlInput.value = String(ml);
+  function updateSchedSlotUI(slotIdx, enabled, hhmm, ml) {
+    const ui = el.schedSlots[slotIdx];
+    if (!ui) return;
+    ui.badge.textContent = `定时${slotIdx + 1} ${enabled ? "ON" : "OFF"}`;
+    ui.badge.className = `mini-badge ${enabled ? "badge-ok" : "badge-offline"}`;
+    ui.time.value = hhmm;
+    ui.ml.value = String(ml);
+  }
+
+  function parseSchedSlotsFromLine(line) {
+    const re = /([1-3]):(ON|OFF)\((\d{2}:\d{2}),(\d+)mL\)/g;
+    let m;
+    let matched = false;
+    while ((m = re.exec(line)) !== null) {
+      updateSchedSlotUI(parseInt(m[1], 10) - 1, m[2] === "ON", m[3], parseInt(m[4], 10));
+      matched = true;
+    }
+    return matched;
   }
 
   function pushTrend(temp, level, tds) {
@@ -674,10 +690,7 @@
       el.paramFlow.value = parseFloat(paramM[7]).toFixed(2);
       state.tdsThresh = parseFloat(paramM[6]);
       el.kpiTdsThresh.textContent = `换水阈值 ${Math.round(state.tdsThresh)} ppm`;
-      const schedInParamM = line.match(/sched=(ON|OFF)\s+(\d{2}:\d{2})\s+(\d+)mL/);
-      if (schedInParamM) {
-        updateSchedUI(schedInParamM[1] === "ON", schedInParamM[2], parseInt(schedInParamM[3], 10));
-      }
+      parseSchedSlotsFromLine(line);
       return;
     }
 
@@ -689,9 +702,7 @@
       return;
     }
 
-    const schedM = line.match(/\[SCHED\]\s+(ON|OFF)\s+(\d{2}:\d{2})\s+(\d+)mL/);
-    if (schedM) {
-      updateSchedUI(schedM[1] === "ON", schedM[2], parseInt(schedM[3], 10));
+    if (line.includes("[SCHED]") && parseSchedSlotsFromLine(line)) {
       return;
     }
 
@@ -912,8 +923,12 @@
     if (state.demoMode) {
       setDoserBadge("READY", "ok");
       handleF407RxLine("智能鱼缸单板系统启动，系统主频=168000000 Hz (USART1 USB串口通信 + PE5 本地蠕动泵)");
+      const demoSchedStr = () =>
+        state.demoSched
+          .map((s, idx) => `${idx + 1}:${s.enabled ? "ON" : "OFF"}(${s.time},${s.ml}mL)`)
+          .join(" ");
       handleF407RxLine(
-        `[PARAM] boot: T=${state.demoTempLow.toFixed(1)}/${state.demoTempTgt.toFixed(1)}C L=${state.demoLvlFull.toFixed(1)}/${state.demoLvlTgt.toFixed(1)}/${state.demoLvlEmpty.toFixed(1)}cm TDS=${state.demoTdsThresh} flow=${state.demoFlowDef.toFixed(2)} sched=${state.demoSchedEnabled ? "ON" : "OFF"} ${state.demoSchedTime} ${state.demoSchedMl}mL`
+        `[PARAM] boot: T=${state.demoTempLow.toFixed(1)}/${state.demoTempTgt.toFixed(1)}C L=${state.demoLvlFull.toFixed(1)}/${state.demoLvlTgt.toFixed(1)}/${state.demoLvlEmpty.toFixed(1)}cm TDS=${state.demoTdsThresh} flow=${state.demoFlowDef.toFixed(2)} sched=${demoSchedStr()}`
       );
       handleF407RxLine(`[RTC] ${state.demoRtcTime}`);
       handleF407RxLine("[DOSER] 成功: 本地 PE5 (TIM9_CH1, 1 kHz PWM) 蠕动泵就绪");
@@ -948,11 +963,16 @@
   }
 
   function simulateF407Command(cmd) {
+    const formatDemoSched = () =>
+      state.demoSched
+        .map((s, idx) => `${idx + 1}:${s.enabled ? "ON" : "OFF"}(${s.time},${s.ml}mL)`)
+        .join(" ");
+
     if (cmd === "status") {
       emitDemoStatus();
     } else if (cmd === "set show") {
       handleF407RxLine(
-        `[PARAM] T=${state.demoTempLow.toFixed(1)}/${state.demoTempTgt.toFixed(1)}C L=${state.demoLvlFull.toFixed(1)}/${state.demoLvlTgt.toFixed(1)}/${state.demoLvlEmpty.toFixed(1)}cm TDS=${state.demoTdsThresh}ppm flow=${state.demoFlowDef.toFixed(2)}L/m sched=${state.demoSchedEnabled ? "ON" : "OFF"} ${state.demoSchedTime} ${state.demoSchedMl}mL`
+        `[PARAM] T=${state.demoTempLow.toFixed(1)}/${state.demoTempTgt.toFixed(1)}C L=${state.demoLvlFull.toFixed(1)}/${state.demoLvlTgt.toFixed(1)}/${state.demoLvlEmpty.toFixed(1)}cm TDS=${state.demoTdsThresh}ppm flow=${state.demoFlowDef.toFixed(2)}L/m sched=${formatDemoSched()}`
       );
     } else if (cmd === "time") {
       handleF407RxLine(`[RTC] ${state.demoRtcTime}`);
@@ -965,23 +985,27 @@
         handleF407RxLine("[CLI] usage: time | time set HH:MM:SS");
       }
     } else if (cmd === "sched on") {
-      state.demoSchedEnabled = true;
-      handleF407RxLine(`[SCHED] ON ${state.demoSchedTime} ${state.demoSchedMl}mL`);
+      state.demoSched.forEach((s) => (s.enabled = true));
+      handleF407RxLine(`[SCHED] ${formatDemoSched()}`);
     } else if (cmd === "sched off") {
-      state.demoSchedEnabled = false;
-      handleF407RxLine(`[SCHED] OFF ${state.demoSchedTime} ${state.demoSchedMl}mL`);
+      state.demoSched.forEach((s) => (s.enabled = false));
+      handleF407RxLine(`[SCHED] ${formatDemoSched()}`);
+    } else if (/^sched\s+(on|off)\s+[1-3]$/.test(cmd)) {
+      const m = cmd.match(/^sched\s+(on|off)\s+([1-3])$/);
+      state.demoSched[parseInt(m[2], 10) - 1].enabled = m[1] === "on";
+      handleF407RxLine(`[SCHED] ${formatDemoSched()}`);
     } else if (cmd.startsWith("sched set ")) {
-      const m = cmd.match(/^sched\s+set\s+(\d{1,2}):(\d{1,2})\s+(\d+)$/);
-      if (m) {
-        const hh = String(Math.min(23, parseInt(m[1], 10))).padStart(2, "0");
-        const mm = String(Math.min(59, parseInt(m[2], 10))).padStart(2, "0");
-        const ml = Math.max(1, Math.min(200, parseInt(m[3], 10)));
-        state.demoSchedEnabled = true;
-        state.demoSchedTime = `${hh}:${mm}`;
-        state.demoSchedMl = ml;
-        handleF407RxLine(`[SCHED] ON ${state.demoSchedTime} ${state.demoSchedMl}mL`);
+      const m4 = cmd.match(/^sched\s+set\s+([1-3])\s+(\d{1,2}):(\d{1,2})\s+(\d+)$/);
+      const m3 = cmd.match(/^sched\s+set\s+(\d{1,2}):(\d{1,2})\s+(\d+)$/);
+      if (m4 || m3) {
+        const idx = m4 ? parseInt(m4[1], 10) - 1 : 0;
+        const hh = String(Math.min(23, parseInt(m4 ? m4[2] : m3[1], 10))).padStart(2, "0");
+        const mm = String(Math.min(59, parseInt(m4 ? m4[3] : m3[2], 10))).padStart(2, "0");
+        const ml = Math.max(1, Math.min(200, parseInt(m4 ? m4[4] : m3[3], 10)));
+        state.demoSched[idx] = { enabled: true, time: `${hh}:${mm}`, ml };
+        handleF407RxLine(`[SCHED] ${formatDemoSched()}`);
       } else {
-        handleF407RxLine("[CLI] usage: sched on | sched off | sched set HH:MM <1~200>");
+        handleF407RxLine("[CLI] usage: sched on [1~3] | sched off [1~3] | sched set [1~3] HH:MM <1~200>");
       }
     } else if (cmd === "wave on") {
       state.demoWaveMode = "WAVE";
@@ -1076,7 +1100,7 @@
         }
       }
       handleF407RxLine(
-        `[CLI] saved: T=${state.demoTempLow.toFixed(1)}/${state.demoTempTgt.toFixed(1)}C L=${state.demoLvlFull.toFixed(1)}/${state.demoLvlTgt.toFixed(1)}/${state.demoLvlEmpty.toFixed(1)}cm TDS=${state.demoTdsThresh} flow=${state.demoFlowDef.toFixed(2)} sched=${state.demoSchedEnabled ? "ON" : "OFF"} ${state.demoSchedTime} ${state.demoSchedMl}mL`
+        `[CLI] saved: T=${state.demoTempLow.toFixed(1)}/${state.demoTempTgt.toFixed(1)}C L=${state.demoLvlFull.toFixed(1)}/${state.demoLvlTgt.toFixed(1)}/${state.demoLvlEmpty.toFixed(1)}cm TDS=${state.demoTdsThresh} flow=${state.demoFlowDef.toFixed(2)} sched=${formatDemoSched()}`
       );
     } else {
       handleF407RxLine(`[CLI] unknown: ${cmd}`);
@@ -1187,11 +1211,16 @@
       sendF407Command(`time set ${t}`, "crlf");
     });
 
-    el.btnSetSched.addEventListener("click", () => {
-      const t = (el.schedTimeInput.value || "08:00").slice(0, 5);
-      const ml = Math.max(1, Math.min(200, parseInt(el.schedMlInput.value, 10) || 10));
-      el.schedMlInput.value = String(ml);
-      sendF407Command(`sched set ${t} ${ml}`, "crlf");
+    document.querySelectorAll(".btn-sched-save").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const slot = parseInt(btn.dataset.slot, 10);
+        const ui = el.schedSlots[slot - 1];
+        if (!ui) return;
+        const t = (ui.time.value || "08:00").slice(0, 5);
+        const ml = Math.max(1, Math.min(200, parseInt(ui.ml.value, 10) || 10));
+        ui.ml.value = String(ml);
+        sendF407Command(`sched set ${slot} ${t} ${ml}`, "crlf");
+      });
     });
 
     $("btnSetTemp").addEventListener("click", () =>

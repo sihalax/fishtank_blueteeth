@@ -718,10 +718,11 @@ app_err_t state_machine_process_command(state_machine_t *machine, const control_
             return APP_ERR_INVALID_STATE;
         }
         if (machine->state == SYSTEM_STATE_ERROR &&
-            (machine->operation_timed_out || machine->leak_latched)) {
+            (machine->operation_timed_out || machine->leak_latched || machine->pump_dry_run)) {
             machine->operation_timed_out = false;
             machine->operation_started_ms = 0U;
             machine->leak_latched = false;
+            machine->pump_dry_run = false;
             handle_error_state(machine);
             return apply_state_outputs(machine);
         }
@@ -902,6 +903,26 @@ app_err_t state_machine_process_async_event(state_machine_t *machine, sys_async_
             machine->module_offline = false;
             APP_LOG("[STATE] CAN module online\n");
             break;
+    }
+
+    return APP_OK;
+}
+
+app_err_t state_machine_clear_pump_dry_run(state_machine_t *machine)
+{
+    if (machine == NULL || machine->port == NULL) {
+        return APP_ERR_INVALID_ARG;
+    }
+    if (!machine->pump_dry_run) {
+        return APP_OK;
+    }
+
+    machine->pump_dry_run = false;
+    APP_LOG("[STATE] Pump dry-run flag cleared\n");
+
+    if (machine->state == SYSTEM_STATE_ERROR) {
+        handle_error_state(machine);
+        return apply_state_outputs(machine);
     }
 
     return APP_OK;

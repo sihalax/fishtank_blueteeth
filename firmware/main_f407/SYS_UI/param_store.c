@@ -30,10 +30,12 @@
 #define DEFAULT_LEVEL_FULL_CM   8.0f
 #define DEFAULT_LEVEL_TARGET_CM 14.0f
 #define DEFAULT_LEVEL_EMPTY_CM  25.0f
-#define DEFAULT_SCHED_ENABLED   1U
-#define DEFAULT_SCHED_HOUR      8U
-#define DEFAULT_SCHED_MIN       0U
-#define DEFAULT_SCHED_FEED_ML   10U
+#define DEFAULT_SCHED1_ENABLED  1U
+#define DEFAULT_SCHED1_HOUR     8U
+#define DEFAULT_SCHED1_MIN      0U
+#define DEFAULT_SCHED1_FEED_ML  10U
+#define DEFAULT_SCHED2_HOUR     12U
+#define DEFAULT_SCHED3_HOUR     18U
 
 /* 标准 CRC16-MODBUS（多项式 0xA001，初值 0xFFFF） */
 static uint16_t calc_crc16_modbus(const uint8_t *data, size_t len)
@@ -71,12 +73,20 @@ static void params_fill_defaults(system_params_t *out)
     out->circ_flow_lpm   = DEFAULT_CIRC_FLOW_LPM;
     out->level_full_cm   = DEFAULT_LEVEL_FULL_CM;
     out->level_target_cm = DEFAULT_LEVEL_TARGET_CM;
-    out->level_empty_cm  = DEFAULT_LEVEL_EMPTY_CM;
-    out->sched_enabled   = DEFAULT_SCHED_ENABLED;
-    out->sched_hour      = DEFAULT_SCHED_HOUR;
-    out->sched_min       = DEFAULT_SCHED_MIN;
-    out->sched_feed_ml   = DEFAULT_SCHED_FEED_ML;
-    out->crc16           = params_calc_crc(out);
+    out->level_empty_cm   = DEFAULT_LEVEL_EMPTY_CM;
+    out->sched[0].enabled = DEFAULT_SCHED1_ENABLED;
+    out->sched[0].hour    = DEFAULT_SCHED1_HOUR;
+    out->sched[0].min     = DEFAULT_SCHED1_MIN;
+    out->sched[0].feed_ml = DEFAULT_SCHED1_FEED_ML;
+    out->sched[1].enabled = 0U;
+    out->sched[1].hour    = DEFAULT_SCHED2_HOUR;
+    out->sched[1].min     = 0U;
+    out->sched[1].feed_ml = DEFAULT_SCHED1_FEED_ML;
+    out->sched[2].enabled = 0U;
+    out->sched[2].hour    = DEFAULT_SCHED3_HOUR;
+    out->sched[2].min     = 0U;
+    out->sched[2].feed_ml = DEFAULT_SCHED1_FEED_ML;
+    out->crc16            = params_calc_crc(out);
 }
 
 /* 检查参数是否在合理物理范围内（防 NaN / 全 0 / 越界值） */
@@ -109,9 +119,12 @@ static bool params_are_valid(const system_params_t *p)
         p->level_empty_cm > 100.0f) {
         return false;
     }
-    if (p->sched_enabled > 1U || p->sched_hour > 23U ||
-        p->sched_min > 59U || p->sched_feed_ml < 1U || p->sched_feed_ml > 200U) {
-        return false;
+    for (uint8_t i = 0U; i < FEED_SCHED_SLOTS; i++) {
+        if (p->sched[i].enabled > 1U || p->sched[i].hour > 23U ||
+            p->sched[i].min > 59U || p->sched[i].feed_ml < 1U ||
+            p->sched[i].feed_ml > 200U) {
+            return false;
+        }
     }
     return true;
 }
@@ -136,13 +149,17 @@ void param_store_init(void)
 
     si2c_init();
     (void)param_store_load(&p);
-    printf("[PARAM] boot: T=%.1f/%.1fC L=%.1f/%.1f/%.1fcm TDS=%.0f flow=%.2f sched=%s %02u:%02u %umL\r\n",
+    printf("[PARAM] boot: T=%.1f/%.1fC L=%.1f/%.1f/%.1fcm TDS=%.0f flow=%.2f "
+           "sched=1:%s(%02u:%02u,%umL) 2:%s(%02u:%02u,%umL) 3:%s(%02u:%02u,%umL)\r\n",
            (double)p.temp_low_c, (double)p.temp_target_c,
            (double)p.level_full_cm, (double)p.level_target_cm, (double)p.level_empty_cm,
            (double)p.tds_change_ppm, (double)p.circ_flow_lpm,
-           p.sched_enabled ? "ON" : "OFF",
-           (unsigned int)p.sched_hour, (unsigned int)p.sched_min,
-           (unsigned int)p.sched_feed_ml);
+           p.sched[0].enabled ? "ON" : "OFF", (unsigned int)p.sched[0].hour,
+           (unsigned int)p.sched[0].min, (unsigned int)p.sched[0].feed_ml,
+           p.sched[1].enabled ? "ON" : "OFF", (unsigned int)p.sched[1].hour,
+           (unsigned int)p.sched[1].min, (unsigned int)p.sched[1].feed_ml,
+           p.sched[2].enabled ? "ON" : "OFF", (unsigned int)p.sched[2].hour,
+           (unsigned int)p.sched[2].min, (unsigned int)p.sched[2].feed_ml);
 }
 
 app_err_t param_store_load(system_params_t *out)
@@ -190,10 +207,7 @@ app_err_t param_store_save(const system_params_t *params)
     copy.level_full_cm   = params->level_full_cm;
     copy.level_target_cm = params->level_target_cm;
     copy.level_empty_cm  = params->level_empty_cm;
-    copy.sched_enabled   = params->sched_enabled;
-    copy.sched_hour      = params->sched_hour;
-    copy.sched_min       = params->sched_min;
-    copy.sched_feed_ml   = params->sched_feed_ml;
+    memcpy(copy.sched, params->sched, sizeof(copy.sched));
     copy.crc16           = params_calc_crc(&copy);
 
     bytes = (const uint8_t *)&copy;

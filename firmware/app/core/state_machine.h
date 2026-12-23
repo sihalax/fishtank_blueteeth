@@ -155,6 +155,11 @@ app_err_t state_machine_set_thresholds(
     const state_machine_thresholds_t *thresholds
 );
 
+/* 清除循环泵干转故障标志（检测到恢复流量后由控制任务调用；若无其他故障则退出 ERROR） */
+app_err_t state_machine_clear_pump_dry_run(
+    state_machine_t *machine
+);
+
 /* 获取状态枚举对应的可读文本 */
 const char *state_machine_state_to_string(
     system_state_t state

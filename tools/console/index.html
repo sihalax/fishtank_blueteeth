@@ -229,7 +229,7 @@
 
             <div class="control-box">
               <div class="box-title">
-                <span>RTC 时钟校时 & 每日定时投喂</span>
+                <span>RTC 时钟校时 & 每日定时投喂（最多 3 组）</span>
                 <span id="rtcTimeBadge" class="mini-badge badge-ok">RTC --:--:--</span>
               </div>
               <div class="panel-row wrap">
@@ -240,22 +240,51 @@
                   <input type="text" id="rtcTimeInput" value="07:59:50" placeholder="HH:MM:SS" style="width: 92px;">
                 </label>
                 <button id="btnSetRtcTime" class="btn btn-primary btn-sm">设置时间</button>
+                <button class="btn btn-primary btn-sm" data-cmd="sched on">全部开启</button>
+                <button class="btn btn-ghost btn-sm" data-cmd="sched off">全部关闭</button>
               </div>
-              <div class="slider-row" style="margin-top: 10px; flex-wrap: wrap;">
-                <span id="schedBadge" class="mini-badge badge-ok">定时: ON 08:00 · 10mL</span>
-                <label class="inline-input">
-                  <span>每日时间:</span>
-                  <input type="time" id="schedTimeInput" value="08:00">
-                </label>
-                <label class="inline-input">
-                  <span>用量 (mL):</span>
-                  <input type="number" id="schedMlInput" min="1" max="200" step="1" value="10" style="width: 68px;">
-                </label>
-                <button id="btnSetSched" class="btn btn-cyan btn-sm">保存并开启</button>
-                <button class="btn btn-primary btn-sm" data-cmd="sched on">开启 (on)</button>
-                <button class="btn btn-ghost btn-sm" data-cmd="sched off">关闭 (off)</button>
+              <div class="sched-rows">
+                <div class="sched-row">
+                  <span id="schedBadge1" class="mini-badge badge-ok">定时1 ON</span>
+                  <label class="inline-input">
+                    <span>时间:</span>
+                    <input type="time" id="schedTime1" value="08:00">
+                  </label>
+                  <label class="inline-input">
+                    <span>用量(mL):</span>
+                    <input type="number" id="schedMl1" min="1" max="200" step="1" value="10" style="width: 64px;">
+                  </label>
+                  <button class="btn btn-cyan btn-sm btn-sched-save" data-slot="1">保存并开启</button>
+                  <button class="btn btn-ghost btn-sm" data-cmd="sched off 1">关闭</button>
+                </div>
+                <div class="sched-row">
+                  <span id="schedBadge2" class="mini-badge badge-offline">定时2 OFF</span>
+                  <label class="inline-input">
+                    <span>时间:</span>
+                    <input type="time" id="schedTime2" value="12:00">
+                  </label>
+                  <label class="inline-input">
+                    <span>用量(mL):</span>
+                    <input type="number" id="schedMl2" min="1" max="200" step="1" value="10" style="width: 64px;">
+                  </label>
+                  <button class="btn btn-cyan btn-sm btn-sched-save" data-slot="2">保存并开启</button>
+                  <button class="btn btn-ghost btn-sm" data-cmd="sched off 2">关闭</button>
+                </div>
+                <div class="sched-row">
+                  <span id="schedBadge3" class="mini-badge badge-offline">定时3 OFF</span>
+                  <label class="inline-input">
+                    <span>时间:</span>
+                    <input type="time" id="schedTime3" value="18:00">
+                  </label>
+                  <label class="inline-input">
+                    <span>用量(mL):</span>
+                    <input type="number" id="schedMl3" min="1" max="200" step="1" value="10" style="width: 64px;">
+                  </label>
+                  <button class="btn btn-cyan btn-sm btn-sched-save" data-slot="3">保存并开启</button>
+                  <button class="btn btn-ghost btn-sm" data-cmd="sched off 3">关闭</button>
+                </div>
               </div>
-              <div class="kpi-sub">到点自动在 IDLE 状态触发 1 次定量投加；定时参数掉电保存于 AT24C02（发 <code>set show</code> 会同步回填）</div>
+              <div class="kpi-sub">支持早/中/晚 3 组独立定时，到点自动在 IDLE 触发 1 次定量投加，掉电保存于 AT24C02（发 <code>set show</code> 会自动回填）</div>
             </div>
           </div>
 
@@ -305,19 +334,34 @@
                 <div class="param-item">
                   <span class="param-name">控温区间 (°C)</span>
                   <div class="param-inputs">
-                    <input type="number" id="paramTempLow" step="0.5" value="24.0" title="低温开启加热">
-                    <span>~</span>
-                    <input type="number" id="paramTempTarget" step="0.5" value="26.0" title="目标停加热">
+                    <label class="param-field">
+                      <span>低温开加热</span>
+                      <input type="number" id="paramTempLow" step="0.5" value="24.0" title="低于此温度开启加热">
+                    </label>
+                    <span style="padding-top: 16px;">~</span>
+                    <label class="param-field">
+                      <span>目标停加热</span>
+                      <input type="number" id="paramTempTarget" step="0.5" value="26.0" title="达到此温度停止加热">
+                    </label>
                   </div>
                   <button id="btnSetTemp" class="btn btn-primary btn-sm">保存温度</button>
                 </div>
 
                 <div class="param-item">
-                  <span class="param-name">液位阈值 (cm)</span>
+                  <span class="param-name">液位阈值 (cm)<br><small style="color: var(--text-muted);">距离越小水越深</small></span>
                   <div class="param-inputs three">
-                    <input type="number" id="paramLvlFull" step="0.5" value="8.0" title="满缸距离(越小越深)">
-                    <input type="number" id="paramLvlTgt" step="0.5" value="14.0" title="目标距离">
-                    <input type="number" id="paramLvlEmpty" step="0.5" value="25.0" title="空缸距离(越大越浅)">
+                    <label class="param-field">
+                      <span>最高水位 (满)</span>
+                      <input type="number" id="paramLvlFull" step="0.5" value="8.0" title="满缸距离(越小越深，低于此值触发排水)">
+                    </label>
+                    <label class="param-field">
+                      <span>目标水位</span>
+                      <input type="number" id="paramLvlTgt" step="0.5" value="14.0" title="自动补水/排水的目标距离">
+                    </label>
+                    <label class="param-field">
+                      <span>最低水位 (空)</span>
+                      <input type="number" id="paramLvlEmpty" step="0.5" value="25.0" title="空缸距离(越大越浅，高于此值触发补水)">
+                    </label>
                   </div>
                   <button id="btnSetLevel" class="btn btn-primary btn-sm">保存液位</button>
                 </div>
@@ -325,7 +369,10 @@
                 <div class="param-item">
                   <span class="param-name">TDS 换水阈值 (ppm)</span>
                   <div class="param-inputs single">
-                    <input type="number" id="paramTds" step="10" value="400">
+                    <label class="param-field">
+                      <span>超标换水阈值 (50~2000)</span>
+                      <input type="number" id="paramTds" step="10" value="400">
+                    </label>
                   </div>
                   <button id="btnSetTds" class="btn btn-primary btn-sm">保存 TDS</button>
                 </div>
@@ -333,7 +380,10 @@
                 <div class="param-item">
                   <span class="param-name">默认循环流速 (L/m)</span>
                   <div class="param-inputs single">
-                    <input type="number" id="paramFlow" min="0.4" max="1.0" step="0.05" value="0.70">
+                    <label class="param-field">
+                      <span>恒流目标流速 (0.40~1.00)</span>
+                      <input type="number" id="paramFlow" min="0.4" max="1.0" step="0.05" value="0.70">
+                    </label>
                   </div>
                   <button id="btnSetFlow" class="btn btn-primary btn-sm">保存流速</button>
                 </div>

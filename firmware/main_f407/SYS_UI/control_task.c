@@ -1,4 +1,5 @@
 #include <stdio.h>
+#include <string.h>
 
 #include "control_task.h"
 
@@ -48,19 +49,11 @@ static circ_pump_cfg_t g_circ_cfg = {
     .period_ms = 8000U
 };
 
-/* 每日定时投喂配置（由 EEPROM 加载，CLI sched 热更新） */
-typedef struct {
-    bool    enabled;
-    uint8_t hour;
-    uint8_t min;
-    uint8_t feed_ml;
-} feed_schedule_t;
-
-static feed_schedule_t g_sched = {
-    .enabled = true,
-    .hour    = 8U,
-    .min     = 0U,
-    .feed_ml = 10U
+/* 每日定时投喂配置（最多 3 组，由 EEPROM 加载，CLI sched 热更新） */
+static feed_sched_slot_t g_sched[FEED_SCHED_SLOTS] = {
+    { 1U,  8U, 0U, 10U },
+    { 0U, 12U, 0U, 10U },
+    { 0U, 18U, 0U, 10U }
 };
 static int16_t s_last_fed_hm = -1; /* 当天已触发的分钟序号，防同一分钟重复投喂 */
 
@@ -138,10 +131,7 @@ static void publish_snapshot(uint8_t rtc_h, uint8_t rtc_m, uint8_t rtc_s)
     g_snapshot.rtc_hour                = rtc_h;
     g_snapshot.rtc_min                 = rtc_m;
     g_snapshot.rtc_sec                 = rtc_s;
-    g_snapshot.sched_enabled           = g_sched.enabled;
-    g_snapshot.sched_hour              = g_sched.hour;
-    g_snapshot.sched_min               = g_sched.min;
-    g_snapshot.sched_feed_ml           = g_sched.feed_ml;
+    memcpy(g_snapshot.sched, g_sched, sizeof(g_snapshot.sched));
 
     xSemaphoreGive(xStatusMutex);
 }
@@ -210,59 +200,64 @@ app_err_t control_task_set_circ_config(circ_pump_mode_t mode,
     return APP_OK;
 }
 
-app_err_t control_task_set_schedule(bool enabled,
+app_err_t control_task_set_schedule(uint8_t slot,
+                                    bool enabled,
                                     uint8_t hour,
                                     uint8_t min,
                                     uint8_t feed_ml)
 {
-    if (hour > 23U || min > 59U || feed_ml < 1U || feed_ml > 200U) {
+    if (slot >= FEED_SCHED_SLOTS || hour > 23U || min > 59U || feed_ml < 1U || feed_ml > 200U) {
         return APP_ERR_INVALID_ARG;
     }
 
     if (xStatusMutex != NULL &&
         xSemaphoreTake(xStatusMutex, pdMS_TO_TICKS(10U)) == pdPASS) {
-        g_sched.enabled = enabled;
-        g_sched.hour    = hour;
-        g_sched.min     = min;
-        g_sched.feed_ml = feed_ml;
-        s_last_fed_hm   = -1; /* 修改计划后重置同分钟防重标志 */
+        g_sched[slot].enabled = enabled ? 1U : 0U;
+        g_sched[slot].hour    = hour;
+        g_sched[slot].min     = min;
+        g_sched[slot].feed_ml = feed_ml;
+        s_last_fed_hm         = -1; /* 修改计划后重置同分钟防重标志 */
         xSemaphoreGive(xStatusMutex);
     } else {
-        g_sched.enabled = enabled;
-        g_sched.hour    = hour;
-        g_sched.min     = min;
-        g_sched.feed_ml = feed_ml;
-        s_last_fed_hm   = -1;
+        g_sched[slot].enabled = enabled ? 1U : 0U;
+        g_sched[slot].hour    = hour;
+        g_sched[slot].min     = min;
+        g_sched[slot].feed_ml = feed_ml;
+        s_last_fed_hm         = -1;
     }
     return APP_OK;
 }
 
-/* 检查每日定时投喂：到点（HH:MM:00）且处于 IDLE 时自动触发一次定量喂食 */
+/* 检查每日定时投喂（3 组槽位）：任意槽位到点（HH:MM:00）且处于 IDLE 时触发定量喂食 */
 static void check_scheduled_feeding(uint8_t h, uint8_t m, uint8_t s)
 {
     int16_t cur_hm = (int16_t)((uint16_t)h * 60U + (uint16_t)m);
+    uint8_t i;
 
     if (s_last_fed_hm != -1 && s_last_fed_hm != cur_hm) {
         s_last_fed_hm = -1;
     }
 
-    if (!g_sched.enabled || h != g_sched.hour || m != g_sched.min || s != 0U) {
-        return;
-    }
-    if (s_last_fed_hm == cur_hm || g_machine.state != SYSTEM_STATE_IDLE) {
+    if (s != 0U || s_last_fed_hm == cur_hm || g_machine.state != SYSTEM_STATE_IDLE) {
         return;
     }
 
-    control_command_t cmd;
-    memset(&cmd, 0, sizeof(cmd));
-    cmd.type            = CONTROL_COMMAND_START_FEEDING;
-    cmd.volume_tenth_ml = (uint16_t)((uint16_t)g_sched.feed_ml * 10U);
+    for (i = 0U; i < FEED_SCHED_SLOTS; i++) {
+        if (g_sched[i].enabled != 0U && h == g_sched[i].hour && m == g_sched[i].min) {
+            control_command_t cmd;
+            memset(&cmd, 0, sizeof(cmd));
+            cmd.type            = CONTROL_COMMAND_START_FEEDING;
+            cmd.volume_tenth_ml = (uint16_t)((uint16_t)g_sched[i].feed_ml * 10U);
 
-    if (state_machine_process_command(&g_machine, &cmd) == APP_OK) {
-        s_last_fed_hm = cur_hm;
-        printf("[SCHED] trigger feed %umL at %02u:%02u:%02u\r\n",
-               (unsigned int)g_sched.feed_ml,
-               (unsigned int)h, (unsigned int)m, (unsigned int)s);
+            if (state_machine_process_command(&g_machine, &cmd) == APP_OK) {
+                s_last_fed_hm = cur_hm;
+                printf("[SCHED] #%u trigger feed %umL at %02u:%02u:%02u\r\n",
+                       (unsigned int)(i + 1U),
+                       (unsigned int)g_sched[i].feed_ml,
+                       (unsigned int)h, (unsigned int)m, (unsigned int)s);
+            }
+            break;
+        }
     }
 }
 
@@ -299,13 +294,18 @@ static void handle_state_transition(system_state_t prev, system_state_t cur)
     }
 }
 
+/* 干转警报自动消除参数：有效流量持续 500ms（5 个 100ms 周期）自动清零 */
+#define DRY_RUN_CLEAR_FLOW_LPM   0.3f
+#define DRY_RUN_CLEAR_HOLD_TICKS 5U
+
 /* ---- 核心控制任务：100ms 一个周期 ---- */
 
 static void control_task(void *pvParameters)
 {
     (void)pvParameters;
-    TickType_t     last_wake  = xTaskGetTickCount();  /* 记下"上次醒来"的时刻 */
-    system_state_t prev_state = g_machine.state;      /* 记住上一周期的状态，用于边沿检测 */
+    TickType_t     last_wake     = xTaskGetTickCount(); /* 记下"上次醒来"的时刻 */
+    system_state_t prev_state    = g_machine.state;     /* 记住上一周期的状态，用于边沿检测 */
+    uint8_t        flow_ok_ticks = 0U;                  /* 检测到有效流量的连续周期计数 */
 
     for (;;) {
         uint8_t rtc_h = 0U, rtc_m = 0U, rtc_s = 0U;
@@ -313,6 +313,22 @@ static void control_task(void *pvParameters)
         drain_sensor_queue();
         drain_command_queue();
         drain_async_queue();
+
+        /* 检测到有效流量持续 500ms 后自动消除干转警报 */
+        if (g_machine.pump_dry_run) {
+            if (circ_pump_get_flow_lpm() >= DRY_RUN_CLEAR_FLOW_LPM) {
+                flow_ok_ticks++;
+                if (flow_ok_ticks >= DRY_RUN_CLEAR_HOLD_TICKS) {
+                    flow_ok_ticks = 0U;
+                    (void)state_machine_clear_pump_dry_run(&g_machine);
+                    printf("[CTRL] flow detected, dry-run alarm cleared\r\n");
+                }
+            } else {
+                flow_ok_ticks = 0U;
+            }
+        } else {
+            flow_ok_ticks = 0U;
+        }
 
         (void)state_machine_check_operation_timeout(&g_machine, now_ms());
 
@@ -348,10 +364,7 @@ void control_task_init(void)
     th.tds_high_ppm    = p.tds_change_ppm;
     (void)state_machine_set_thresholds(&g_machine, &th);
     g_circ_cfg.base_lpm = p.circ_flow_lpm;
-    g_sched.enabled     = (p.sched_enabled != 0U);
-    g_sched.hour        = p.sched_hour;
-    g_sched.min         = p.sched_min;
-    g_sched.feed_ml     = p.sched_feed_ml;
+    memcpy(g_sched, p.sched, sizeof(g_sched));
 
     BaseType_t ret = xTaskCreate(control_task, "control",
                                  CONTROL_TASK_STACK, NULL, CONTROL_TASK_PRIO,

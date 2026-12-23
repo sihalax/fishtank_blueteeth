@@ -9,6 +9,7 @@
 
 #include "core/state_machine.h"
 #include "motor_can_if.h"
+#include "param_store.h"
 #include "sys_event_if.h"
 
 /*
@@ -90,10 +91,7 @@ typedef struct {
     uint8_t              rtc_hour;                /* RTC 当前小时（0~23） */
     uint8_t              rtc_min;                 /* RTC 当前分钟（0~59） */
     uint8_t              rtc_sec;                 /* RTC 当前秒（0~59） */
-    bool                 sched_enabled;           /* 每日定时投喂开关 */
-    uint8_t              sched_hour;              /* 每日定时投喂小时 */
-    uint8_t              sched_min;               /* 每日定时投喂分钟 */
-    uint8_t              sched_feed_ml;           /* 每日定时投喂量（mL） */
+    feed_sched_slot_t    sched[FEED_SCHED_SLOTS]; /* 每日定时投喂（3 组配置） */
 } status_snapshot_t;
 
 /*
@@ -110,8 +108,9 @@ app_err_t control_task_set_circ_config(circ_pump_mode_t mode,
                                        float amp_lpm,
                                        uint32_t period_ms);
 
-/* 热更新每日定时投喂配置（供 CLI sched 命令调用，互斥锁保护） */
-app_err_t control_task_set_schedule(bool enabled,
+/* 热更新每日定时投喂指定槽位（slot=0~2，供 CLI sched 命令调用，互斥锁保护） */
+app_err_t control_task_set_schedule(uint8_t slot,
+                                    bool enabled,
                                     uint8_t hour,
                                     uint8_t min,
                                     uint8_t feed_ml);

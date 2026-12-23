@@ -328,21 +328,44 @@ static void refresh_dashboard(void)
     draw_line_if_dirty(4U, raw, LCD_COLOR_WHITE);
 
     /* 行 5：开关执行器状态（进水/排水/加热） */
-    (void)snprintf(raw, sizeof(raw), "执行: 进%s 排%s 热%s",
+    (void)snprintf(raw, sizeof(raw), "执行: 进水%s 排水%s 加热%s",
                    s.fill_enabled ? "开" : "关",
                    s.drain_enabled ? "开" : "关",
                    s.heater_enabled ? "开" : "关");
     draw_line_if_dirty(5U, raw, LCD_COLOR_WHITE);
 
-    /* 行 6：蠕动泵投加状态 + 每日定时计划 */
+    /* 行 6：蠕动泵投加状态 + 最近下一次每日定时计划 */
     if (!doser_ready) {
         (void)snprintf(raw, sizeof(raw), "投加: 关闭");
-    } else if (s.sched_enabled) {
-        (void)snprintf(raw, sizeof(raw), "投加: 就绪 %02u:%02u %umL",
-                       (unsigned int)s.sched_hour, (unsigned int)s.sched_min,
-                       (unsigned int)s.sched_feed_ml);
     } else {
-        (void)snprintf(raw, sizeof(raw), "投加: 就绪 定时关");
+        uint8_t  enabled_cnt = 0U;
+        uint8_t  next_idx    = 0U;
+        uint16_t best_delta  = 0xFFFFU;
+        uint16_t now_m       = (uint16_t)s.rtc_hour * 60U + (uint16_t)s.rtc_min;
+        uint8_t  i;
+
+        for (i = 0U; i < FEED_SCHED_SLOTS; i++) {
+            if (s.sched[i].enabled != 0U) {
+                uint16_t slot_m = (uint16_t)s.sched[i].hour * 60U + (uint16_t)s.sched[i].min;
+                uint16_t delta  = (slot_m >= now_m) ? (uint16_t)(slot_m - now_m)
+                                                    : (uint16_t)(1440U - now_m + slot_m);
+                enabled_cnt++;
+                if (delta < best_delta) {
+                    best_delta = delta;
+                    next_idx   = i;
+                }
+            }
+        }
+
+        if (enabled_cnt > 0U) {
+            (void)snprintf(raw, sizeof(raw), "投加: 就绪 %02u:%02u %umL [%u]",
+                           (unsigned int)s.sched[next_idx].hour,
+                           (unsigned int)s.sched[next_idx].min,
+                           (unsigned int)s.sched[next_idx].feed_ml,
+                           (unsigned int)enabled_cnt);
+        } else {
+            (void)snprintf(raw, sizeof(raw), "投加: 就绪 定时关");
+        }
     }
     draw_line_if_dirty(6U, raw, doser_ready ? LCD_COLOR_GREEN : LCD_COLOR_RED);
 

@@ -244,13 +244,17 @@ static void cli_cmd_set(const char *arg)
     (void)param_store_load(&p);
 
     if (strcmp(arg, "show") == 0) {
-        printf("[PARAM] T=%.1f/%.1fC L=%.1f/%.1f/%.1fcm TDS=%.0fppm flow=%.2fL/m sched=%s %02u:%02u %umL\r\n",
+        printf("[PARAM] T=%.1f/%.1fC L=%.1f/%.1f/%.1fcm TDS=%.0fppm flow=%.2fL/m "
+               "sched=1:%s(%02u:%02u,%umL) 2:%s(%02u:%02u,%umL) 3:%s(%02u:%02u,%umL)\r\n",
                (double)p.temp_low_c, (double)p.temp_target_c,
                (double)p.level_full_cm, (double)p.level_target_cm, (double)p.level_empty_cm,
                (double)p.tds_change_ppm, (double)p.circ_flow_lpm,
-               p.sched_enabled ? "ON" : "OFF",
-               (unsigned int)p.sched_hour, (unsigned int)p.sched_min,
-               (unsigned int)p.sched_feed_ml);
+               p.sched[0].enabled ? "ON" : "OFF", (unsigned int)p.sched[0].hour,
+               (unsigned int)p.sched[0].min, (unsigned int)p.sched[0].feed_ml,
+               p.sched[1].enabled ? "ON" : "OFF", (unsigned int)p.sched[1].hour,
+               (unsigned int)p.sched[1].min, (unsigned int)p.sched[1].feed_ml,
+               p.sched[2].enabled ? "ON" : "OFF", (unsigned int)p.sched[2].hour,
+               (unsigned int)p.sched[2].min, (unsigned int)p.sched[2].feed_ml);
         return;
     } else if (strncmp(arg, "tds ", 4) == 0 && sscanf(arg + 4, "%f", &v1) == 1) {
         p.tds_change_ppm = v1;
@@ -282,13 +286,17 @@ static void cli_cmd_set(const char *arg)
         cmd.thresholds.tds_high_ppm    = p.tds_change_ppm;
         post_command(&cmd);
 
-        printf("[CLI] saved: T=%.1f/%.1fC L=%.1f/%.1f/%.1fcm TDS=%.0f flow=%.2f sched=%s %02u:%02u %umL\r\n",
+        printf("[CLI] saved: T=%.1f/%.1fC L=%.1f/%.1f/%.1fcm TDS=%.0f flow=%.2f "
+               "sched=1:%s(%02u:%02u,%umL) 2:%s(%02u:%02u,%umL) 3:%s(%02u:%02u,%umL)\r\n",
                (double)p.temp_low_c, (double)p.temp_target_c,
                (double)p.level_full_cm, (double)p.level_target_cm, (double)p.level_empty_cm,
                (double)p.tds_change_ppm, (double)p.circ_flow_lpm,
-               p.sched_enabled ? "ON" : "OFF",
-               (unsigned int)p.sched_hour, (unsigned int)p.sched_min,
-               (unsigned int)p.sched_feed_ml);
+               p.sched[0].enabled ? "ON" : "OFF", (unsigned int)p.sched[0].hour,
+               (unsigned int)p.sched[0].min, (unsigned int)p.sched[0].feed_ml,
+               p.sched[1].enabled ? "ON" : "OFF", (unsigned int)p.sched[1].hour,
+               (unsigned int)p.sched[1].min, (unsigned int)p.sched[1].feed_ml,
+               p.sched[2].enabled ? "ON" : "OFF", (unsigned int)p.sched[2].hour,
+               (unsigned int)p.sched[2].min, (unsigned int)p.sched[2].feed_ml);
     } else {
         printf("[CLI] save failed (range invalid or EEPROM error)\r\n");
     }
@@ -371,33 +379,59 @@ static void cli_cmd_time(const char *arg)
 static void cli_cmd_sched(const char *arg)
 {
     system_params_t p;
-    unsigned int    ih = 0U, im = 0U, ml = 0U;
+    unsigned int    id = 0U, ih = 0U, im = 0U, ml = 0U;
+    uint8_t         i;
 
     (void)param_store_load(&p);
 
     if (strcmp(arg, "on") == 0) {
-        p.sched_enabled = 1U;
+        for (i = 0U; i < FEED_SCHED_SLOTS; i++) {
+            p.sched[i].enabled = 1U;
+        }
     } else if (strcmp(arg, "off") == 0) {
-        p.sched_enabled = 0U;
+        for (i = 0U; i < FEED_SCHED_SLOTS; i++) {
+            p.sched[i].enabled = 0U;
+        }
+    } else if (strncmp(arg, "on ", 3) == 0 && sscanf(arg + 3, "%u", &id) == 1 &&
+               id >= 1U && id <= FEED_SCHED_SLOTS) {
+        p.sched[id - 1U].enabled = 1U;
+    } else if (strncmp(arg, "off ", 4) == 0 && sscanf(arg + 4, "%u", &id) == 1 &&
+               id >= 1U && id <= FEED_SCHED_SLOTS) {
+        p.sched[id - 1U].enabled = 0U;
+    } else if (strncmp(arg, "set ", 4) == 0 &&
+               sscanf(arg + 4, "%u %u:%u %u", &id, &ih, &im, &ml) == 4 &&
+               id >= 1U && id <= FEED_SCHED_SLOTS &&
+               ih <= 23U && im <= 59U && ml >= 1U && ml <= 200U) {
+        p.sched[id - 1U].enabled = 1U;
+        p.sched[id - 1U].hour    = (uint8_t)ih;
+        p.sched[id - 1U].min     = (uint8_t)im;
+        p.sched[id - 1U].feed_ml = (uint8_t)ml;
     } else if (strncmp(arg, "set ", 4) == 0 &&
                sscanf(arg + 4, "%u:%u %u", &ih, &im, &ml) == 3 &&
                ih <= 23U && im <= 59U && ml >= 1U && ml <= 200U) {
-        p.sched_enabled = 1U;
-        p.sched_hour    = (uint8_t)ih;
-        p.sched_min     = (uint8_t)im;
-        p.sched_feed_ml = (uint8_t)ml;
+        /* 兼容旧写法：省略编号时默认修改第 1 组 */
+        p.sched[0].enabled = 1U;
+        p.sched[0].hour    = (uint8_t)ih;
+        p.sched[0].min     = (uint8_t)im;
+        p.sched[0].feed_ml = (uint8_t)ml;
     } else {
-        printf("[CLI] usage: sched on | sched off | sched set HH:MM <1~200>\r\n");
+        printf("[CLI] usage: sched on [1~3] | sched off [1~3] | sched set [1~3] HH:MM <1~200>\r\n");
         return;
     }
 
     if (param_store_save(&p) == APP_OK) {
-        (void)control_task_set_schedule(p.sched_enabled != 0U,
-                                        p.sched_hour, p.sched_min, p.sched_feed_ml);
-        printf("[SCHED] %s %02u:%02u %umL\r\n",
-               p.sched_enabled ? "ON" : "OFF",
-               (unsigned int)p.sched_hour, (unsigned int)p.sched_min,
-               (unsigned int)p.sched_feed_ml);
+        for (i = 0U; i < FEED_SCHED_SLOTS; i++) {
+            (void)control_task_set_schedule(i, p.sched[i].enabled != 0U,
+                                            p.sched[i].hour, p.sched[i].min,
+                                            p.sched[i].feed_ml);
+        }
+        printf("[SCHED] 1:%s(%02u:%02u,%umL) 2:%s(%02u:%02u,%umL) 3:%s(%02u:%02u,%umL)\r\n",
+               p.sched[0].enabled ? "ON" : "OFF", (unsigned int)p.sched[0].hour,
+               (unsigned int)p.sched[0].min, (unsigned int)p.sched[0].feed_ml,
+               p.sched[1].enabled ? "ON" : "OFF", (unsigned int)p.sched[1].hour,
+               (unsigned int)p.sched[1].min, (unsigned int)p.sched[1].feed_ml,
+               p.sched[2].enabled ? "ON" : "OFF", (unsigned int)p.sched[2].hour,
+               (unsigned int)p.sched[2].min, (unsigned int)p.sched[2].feed_ml);
     } else {
         printf("[SCHED] save failed\r\n");
     }
